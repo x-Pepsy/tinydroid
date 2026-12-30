@@ -8,13 +8,14 @@
 use super::api::*;
 use std::collections::VecDeque;
 
-type P = usize;
-type R = i32;
+pub type P = usize;
+pub type R = i32;
 /// The address of a function of an interface
-unsafe fn slot(p: P, i: usize) -> usize { *(*(p as *const *const usize)).add(i) }
+pub unsafe fn slot(p: P, i: usize) -> usize { *(*(p as *const *const usize)).add(i) }
 macro_rules! com { ($p:expr, $i:expr $(, $a:expr => $t:ty)*) => {{ let p: P = $p; let g: unsafe extern "system" fn(P $(, $t)*) -> R = std::mem::transmute(slot(p, $i)); g(p $(, $a)*) }} }
+pub(super) use com;
 #[repr(C)] #[derive(Clone, Copy, PartialEq)] pub struct Guid(u32, u16, u16, [u8; 8]);
-const fn guid(a: u32, b: u16, c: u16, d: u64) -> Guid { Guid(a, b, c, d.to_be_bytes()) }
+pub const fn guid(a: u32, b: u16, c: u16, d: u64) -> Guid { Guid(a, b, c, d.to_be_bytes()) }
 const UNKNOWN: Guid = guid(0, 0, 0, 0xc000_0000_0000_0046);
 const OPTIONS: Guid = guid(0x2fde08a8, 0x1e9a, 0x4766, 0x8c05_95a9_ceb9_d1c5);
 const ENVIRONMENT: Guid = guid(0x4e8a3389, 0xc9d8, 0x4bd2, 0xb6b5_124f_ee6c_c14d);

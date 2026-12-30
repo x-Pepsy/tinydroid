@@ -19,6 +19,8 @@ pub fn alive() -> (usize, usize) { ALIVE.with(|a| a.get()) }
 /// So many pictures after the one that is looked at are decoded before their time: some take long. Not after the first one: a feed shows that of the
 /// next clip and plays it later, or never. Then the player says which picture it is about to show (`want`).
 const LEAD: i32 = 2;
+/// So much work at once: somebody needs the picture now.
+pub const NOW: usize = 1 << 20;
 /// Bytes of a NAL unit that hold its header for certain
 const HEAD: usize = 2048;
 /// Packets of MP4 files have lengths where the decoder wants start codes.
@@ -52,6 +54,8 @@ impl Px {
         if self.place(f) != 0 { ghost::open(self.p.get()); } else { self.p.set(Box::into_raw(vec![0u8; self.n].into_boxed_slice()) as *mut u8 as usize); }
         ALIVE.with(|a| a.set((a.get().0 + 1, a.get().1 + self.n)));
     }
+    /// There is nothing to show: grey, as long as nobody has seen it
+    pub fn grey(&self) { if self.live.get() { unsafe { std::ptr::write_bytes(self.p.get() as *mut u8, 128, self.n); } } }
     pub fn lend(&self) -> Px { Px { p: self.p.clone(), n: self.n, live: self.live.clone(), lent: true } }
 }
 impl std::ops::Deref for Px { type Target = [u8]; #[inline(always)] fn deref(&self) -> &[u8] { if self.live.get() { unsafe { std::slice::from_raw_parts(self.p.get() as *const u8, self.n) } } else { &[] } } }
@@ -88,7 +92,7 @@ impl Frame {
         let c = match self.core.upgrade() { Some(c) => c, None => return };
         let mut c = match c.try_borrow_mut() { Ok(c) => c, Err(_) => return };
         c.shown = c.shown.max(self.seq.get());
-        while !self.done.get() && !c.turn(1 << 20, Some(self)) {}
+        while !self.done.get() && !c.turn(NOW, Some(self)) {}
         if !self.done.get() { c.lost(self); }
         c.rest();
     }
@@ -213,6 +217,10 @@ pub trait Reader {
     fn heard(&self) -> &Told;
     /// Another one; if it is to go on with the same stream, it knows the parameter sets.
     fn fresh(&self, same: bool) -> Box<dyn Reader>;
+    /// The stream has packets, each a unit by itself, and not units between start codes.
+    fn packets(&self) -> bool { false }
+    /// `step` waits for somebody else.
+    fn waits(&self) -> bool { false }
     /// So much of a unit is enough to know its header.
     fn head(&self, _: &[u8]) -> usize { HEAD }
     /// Read a unit; after that there may be a slice to decode.
@@ -245,6 +253,8 @@ impl Decoder {
     pub fn new() -> Decoder { Decoder::with(crate::h264::reader()) }
     /// H.265
     pub fn hevc() -> Decoder { Decoder::with(crate::h265::reader()) }
+    /// VP9, with a decoder of the computer
+    pub fn vp9(e: crate::vp9::Eyes) -> Decoder { Decoder::with(crate::vp9::reader(e)) }
     fn with(r: Box<dyn Reader>) -> Decoder {
         Decoder { c: Rc::new_cyclic(|w| {
             let mut plan = r.fresh(true);
@@ -254,12 +264,19 @@ impl Decoder {
         }) }
     }
     fn close(&mut self) { let mut c = self.c.borrow_mut(); c.closed = true; c.plan = c.plan.fresh(false); c.rest(); }
-    /// One access unit with start codes. Parameter sets alone are fine too.
+    /// One access unit with start codes, or a packet. Parameter sets alone are fine too.
     pub fn push(&mut self, d: &[u8], pts: i64) {
+        let mut c = self.c.borrow_mut();
+        if c.plan.packets() {
+            if d.is_empty() { return; }
+            c.plan.nal(d, pts);
+            c.plan.finish();
+            c.todo.push_back((d.to_vec(), pts, true));
+            return c.order();
+        }
         let mut at = vec![];
         let mut i = 0;
         while i + 3 <= d.len() { if d[i + 2] > 1 { i += 3; } else if d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 1 { at.push(i + 3); i += 3; } else { i += 1; } }
-        let mut c = self.c.borrow_mut();
         for (k, s) in at.iter().enumerate() {
             let mut e = if k + 1 < at.len() { at[k + 1] - 3 } else { d.len() };
             while e > *s && d[e - 1] == 0 { e -= 1; }
@@ -286,6 +303,8 @@ impl Decoder {
     pub fn drain(&mut self) { let mut c = self.c.borrow_mut(); c.plan.finish(); c.plan.told().show(0); c.order(); }
     /// Is there something that `work` should do now?
     pub fn due(&self) -> bool { self.c.borrow().next(None) }
+    /// It is not our work that is missing: come back a little later.
+    pub fn waits(&self) -> bool { self.c.borrow().real.waits() }
     /// Decode up to `n` macroblocks of what is due. True when that is done.
     pub fn work(&mut self, n: usize) -> bool { self.c.borrow_mut().turn(n, None) }
 }
@@ -334,5 +353,5 @@ impl Core {
     /// Promises that were kept
     fn kept(&mut self) { for f in std::mem::take(&mut self.real.told().out) { if f.given.get() > 0 { self.owed -= 1; } } for f in std::mem::take(&mut self.real.told().lost) { self.lost(&f); } }
     /// There is nothing from which this picture could be made: it stays grey.
-    fn lost(&mut self, f: &Frame) { f.px.open(f); unsafe { std::ptr::write_bytes(f.px.p.get() as *mut u8, 128, f.px.n); } f.done.set(true); if f.given.get() > 0 { self.owed -= 1; } }
+    fn lost(&mut self, f: &Frame) { f.px.open(f); f.px.grey(); f.done.set(true); if f.given.get() > 0 { self.owed -= 1; } }
 }

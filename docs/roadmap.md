@@ -21,7 +21,7 @@ Nothing here has a date.
 | `<queries>` in a manifest is not looked at: an app for Android 11 without `QUERY_ALL_PACKAGES` does not see the others | `sees` in `java/tinydroid/Pm.java` |
 | Debugger (JDWP) | `core/src/adb/`, `core/src/interp.rs` |
 | Camera, microphone, location, sensors | `java/tinydroid/Services.java`, `core/src/fw/bits.rs` |
-| A decoder for AV1 and one for VP9; now only apps that bring their own can play these | `core/src/h265/` shows how one is built in |
+| A decoder for AV1, and one for VP9 that works everywhere; now AV1 only plays in apps that bring their own, and VP9 also where Windows has one | `core/src/h265/` shows how one is built in |
 | HE-AAC with its high frequencies | `core/src/sound/` |
 | MKV and WebM in `MediaPlayer`; `MediaExtractor` reads them already | `java/tinydroid/Player.java`, `Mkv.java` |
 | Video encoders, `AMediaCodec_createEncoderByType` among them | `java/tinydroid/Codec.java` |

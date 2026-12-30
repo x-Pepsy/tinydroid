@@ -295,7 +295,7 @@ Games may use the graphics card of the PC: `--gl gpu`, or the settings. Without 
 
 ## Video and sound
 
-H.264 and H.265 (8 bits, progressive) are decoded in `core/src/h264` and `core/src/h265`, with common parts in `video.rs`. They are announced as codecs of the device (`Codec.java`). For AV1 and VP9, apps have to bring a decoder of their own, which runs through the translator. Video with 10 bits is refused when the codec starts, so that the app can choose another decoder.
+H.264 and H.265 (8 bits, progressive) are decoded in `core/src/h264` and `core/src/h265`, with common parts in `video.rs`. They are announced as codecs of the device (`Codec.java`). VP9 (8 bits) is decoded by Windows 11, with the "VP9 Video Extensions" that it brings along (`host/src/win/eye.rs`); `core/src/vp9.rs` only reads the headers, and the codec is announced only if there is such a decoder. xHE-AAC goes to the AAC decoder of Windows 11 in the same way (`host/src/win/ear.rs`). For AV1, and for VP9 elsewhere, apps have to bring a decoder of their own, which runs through the translator. Video with 10 bits is refused when the codec starts, so that the app can choose another decoder.
 
 A frame is a promise. The decoder first reads only the headers, to know which frames there are and in what order, and makes the contents just before somebody looks. A player that asks for eleven frames in advance gets eleven promises, not nine megabytes.
 

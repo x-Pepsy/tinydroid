@@ -55,6 +55,8 @@ public final class Player implements Runnable {
     static native byte[] sets(long m, int track);
     private static native int rate(long s);
     private static native int channels(long s);
+    /** Samples of one channel that a packet can have */
+    private static native int most(long s);
     private static native int decode(long s, byte[] b, int n, short[] out);
     private static native void resetSound(long s);
     private static native void closeSound(long s);
@@ -335,7 +337,7 @@ public final class Player implements Runnable {
         if (a != null && a[5] != 0) aac = sound(m, a[0]);
         if (v != null && v[5] != 0) { int k = sort(m, v[0]); hevc = k == 1; dec = Codec.open(k); configure(dec, m, v[0]); }
         if (dec == 0 && aac == 0) throw new Unsupported("no decoder for these tracks");
-        if (aac != 0) { rate = rate(aac); ch = channels(aac); pcm = new short[2048 * ch]; }
+        if (aac != 0) { rate = rate(aac); ch = channels(aac); pcm = new short[Math.max(2048, most(aac)) * ch]; }
         dur = duration(m);
         if (v != null) { boolean turn = v[4] % 180 != 0; width = turn ? v[3] : v[2]; height = turn ? v[2] : v[3]; post(E_SIZE, width, height); } else post(E_SIZE, 0, 0);
         jump(0);

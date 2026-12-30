@@ -5,6 +5,8 @@ pub mod carry;
 pub mod check;
 pub mod code;
 pub mod count;
+pub mod ear;
+pub mod eye;
 pub mod fs;
 pub mod gl;
 pub mod heap;

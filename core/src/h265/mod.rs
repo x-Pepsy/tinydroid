@@ -7,7 +7,7 @@
 //! that is in `top`. The second filter (SAO) runs eight lines behind the first one.
 mod edges;
 mod entropy;
-mod params;
+pub(crate) mod params;
 mod pixels;
 mod tables;
 mod unit;

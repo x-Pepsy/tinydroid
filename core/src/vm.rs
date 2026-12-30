@@ -354,6 +354,10 @@ pub trait Host {
     fn listening(&self) -> bool { false }
     /// 48 kHz stereo, just played.
     fn audio(&mut self, _pcm: &[i16]) {}
+    /// A decoder of this computer for xHE-AAC, which we have none for. `config`: the AudioSpecificConfig; None: it has none either
+    fn usac(&mut self, _config: &[u8], _rate: u32, _ch: u32) -> Option<Box<dyn crate::sound::Ear>> { None }
+    /// The same for pictures in VP9
+    fn vp9(&mut self) -> Option<crate::vp9::Eyes> { None }
     /// The browser of this computer shows web pages (fw/web.rs, tinydroid.WebEngine): a line that says what is wanted. False: there is none.
     fn web(&mut self, _cmd: &str) -> bool { false }
     /// The next thing it has said: the number of a page, and a message of the DevTools protocol.

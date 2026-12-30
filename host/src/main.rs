@@ -85,6 +85,10 @@ impl Host for H {
     fn gl(&mut self) -> Result<Box<dyn tinydroid_core::gl::host::Driver>, String> { card::begin(tinydroid_core::gl::host::insists())?; let d = os::gl::open(tinydroid_core::gl::host::desktop())?; cold::thaw(); Ok(d) }
     fn listening(&self) -> bool { self.sound.borrow().on }
     fn font(&mut self, script: &str) -> Option<(&'static [u8], usize)> { self.fonts.find(script) }
+    #[cfg(windows)]
+    fn usac(&mut self, config: &[u8], rate: u32, ch: u32) -> Option<Box<dyn tinydroid_core::sound::Ear>> { os::ear::open(config, rate, ch) }
+    #[cfg(windows)]
+    fn vp9(&mut self) -> Option<tinydroid_core::vp9::Eyes> { os::eye::known() }
     fn audio(&mut self, pcm: &[i16]) { self.sound.borrow_mut().pcm.extend_from_slice(pcm) }
     /// While a computer sleeps, the clock of Windows goes on and that of Linux stands still. Apps know the latter:
     /// hours that nobody saw pass do not count, or everything that was to happen in them would happen at once.

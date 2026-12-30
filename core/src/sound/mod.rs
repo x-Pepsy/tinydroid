@@ -34,6 +34,16 @@ pub fn le32(b: &[u8], o: usize) -> u32 { b.get(o..o + 4).map_or(0, |b| u32::from
 pub fn be32(b: &[u8], o: usize) -> u32 { b.get(o..o + 4).map_or(0, |b| u32::from_be_bytes(b.try_into().unwrap())) }
 pub fn pcm(v: f32) -> i16 { (v * 32768.).round_ties_even().clamp(-32768., 32767.) as i16 }
 
+/// A decoder that the computer has, for packets that ours do not know (Host::usac)
+pub trait Ear {
+    /// Samples a second and channels (1 or 2) of what comes out
+    fn made(&self) -> (u32, u32);
+    /// How many samples of all channels the packet has brought. What does not fit into `out` is lost.
+    fn packet(&mut self, p: &[u8], out: &mut [i16]) -> usize;
+    /// What comes next has nothing to do with what was before.
+    fn reset(&mut self);
+}
+
 /// `len`: size of the file
 pub fn open(s: &mut dyn Src, len: u64) -> Option<Box<dyn Decoder>> {
     let mut h = [0u8; 12];

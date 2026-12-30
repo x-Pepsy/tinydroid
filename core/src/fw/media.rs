@@ -1,6 +1,7 @@
 //! What a player needs apart from pictures: the tables of an MP4 file and AAC sound. The
 //! player itself is java/tinydroid/Player.java.
 use crate::{h264, h265};
+use crate::sound::Ear;
 use crate::video::{start_codes, Decoder};
 use crate::vm::*;
 use symphonia_core::audio::{AudioBufferRef, Signal};
@@ -111,29 +112,54 @@ fn movie(d: &[u8]) -> Option<Movie> {
 }
 
 // ---- AAC ----
-pub struct Aac { d: symphonia_codec_aac::AacDecoder, pub rate: u32, pub ch: u32 }
+/// Who does the work: we, the computer (sound::Ear), or nobody. Then so many samples for each packet are silence: a player that gets no sound at all shows no pictures either.
+enum Ears { Ours(symphonia_codec_aac::AacDecoder), Its(Box<dyn Ear>), Nobody(usize) }
+/// `most`: a packet never has more samples for one channel
+pub struct Aac { d: Ears, pub rate: u32, pub ch: u32, pub most: usize }
 const RATES: [u32; 13] = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
+/// AudioSpecificConfig: the kind, samples a second, channels, and for xHE-AAC the samples in a packet (0: another kind)
+fn config(c: &[u8]) -> Option<(u32, u32, u32, usize)> {
+    let v = c.iter().chain([0u8; 16].iter()).take(16).fold(0u128, |a, b| a << 8 | *b as u128);
+    let mut at = 0;
+    let mut u = |n: u32| { at += n; (v >> (128 - at) & ((1 << n) - 1)) as u32 };
+    let kind = match u(5) { 31 => 32 + u(6), k => k };
+    let i = u(4);
+    let rate = if i == 15 { u(24) } else { *RATES.get(i as usize)? };
+    let ch = u(4);
+    if kind != 42 { return Some((kind, rate, ch, 0)); }
+    // UsacConfig: the rate once more, how long a packet is, and the channels, which need not be said before
+    if u(5) == 31 { u(24); }
+    let n = *[768, 1024, 2048, 2048, 4096].get(u(3) as usize)?;
+    let k = u(5);
+    Some((kind, rate, if ch == 0 { k } else { ch }, n))
+}
 impl Aac {
     /// `c`: AudioSpecificConfig. Of the high efficiency kinds only the base layer is decoded: the
-    /// same sound at half the rate, without the highest tones.
-    pub fn new(c: &[u8]) -> Option<Aac> {
-        let v = c.iter().chain([0u8; 8].iter()).take(8).fold(0u64, |a, b| a << 8 | *b as u64);
-        let mut at = 0;
-        let mut u = |n: u32| { at += n; (v >> (64 - at) & ((1 << n) - 1)) as u32 };
-        let kind = u(5);
-        let i = u(4);
-        let rate = if i == 15 { u(24) } else { *RATES.get(i as usize)? };
-        let ch = u(4);
-        if !matches!(kind, 2 | 5 | 29) || !(1..=7).contains(&ch) { return None; }
+    /// same sound at half the rate, without the highest tones. xHE-AAC is another thing altogether: `its` asks the computer for a decoder.
+    pub fn new(c: &[u8], its: &mut dyn FnMut(&[u8], u32, u32) -> Option<Box<dyn Ear>>) -> Option<Aac> {
+        let (kind, rate, ch, n) = config(c)?;
+        if !matches!(kind, 2 | 5 | 29 | 42) || !(1..=7).contains(&ch) { return None; }
+        if kind == 42 { return Some(match its(c, rate, ch) { Some(e) => { let (rate, ch) = e.made(); Aac { d: Ears::Its(e), rate, ch, most: n } } None => Aac { d: Ears::Nobody(n), rate, ch: ch.min(2), most: n } }); }
         let i = RATES.iter().position(|r| *r == rate).unwrap_or(4) as u16;
         let plain = (2u16 << 11 | i << 7 | (ch as u16) << 3).to_be_bytes();
         let mut p = CodecParameters::new();
         p.for_codec(CODEC_TYPE_AAC).with_sample_rate(rate).with_extra_data(plain.to_vec().into_boxed_slice());
-        Some(Aac { d: symphonia_codec_aac::AacDecoder::try_new(&p, &DecoderOptions::default()).ok()?, rate, ch: ch.min(2) })
+        Some(Aac { d: Ears::Ours(symphonia_codec_aac::AacDecoder::try_new(&p, &DecoderOptions::default()).ok()?), rate, ch: ch.min(2), most: 1024 })
     }
-    pub fn reset(&mut self) { self.d.reset(); }
+    /// The same with whatever this computer has
+    pub fn on(vm: &mut Vm, c: &[u8]) -> Option<Aac> {
+        let a = Aac::new(c, &mut |c, rate, ch| vm.host.usac(c, rate, ch))?;
+        if let Ears::Nobody(_) = a.d { vm.host.log(5, "Codec", "this computer has no decoder for xHE-AAC: silence instead"); }
+        Some(a)
+    }
+    pub fn reset(&mut self) { match &mut self.d { Ears::Ours(d) => d.reset(), Ears::Its(e) => e.reset(), Ears::Nobody(_) => {} } }
     pub fn decode(&mut self, p: &[u8], out: &mut [i16]) -> usize {
-        let b = match self.d.decode(&Packet::new_from_slice(0, 0, 1024, p)) { Ok(AudioBufferRef::F32(b)) => b, _ => return 0 };
+        let d = match &mut self.d {
+            Ears::Ours(d) => d,
+            Ears::Its(e) => return e.packet(p, out),
+            Ears::Nobody(n) => { let n = (*n * self.ch as usize).min(out.len()); out[..n].fill(0); return n; }
+        };
+        let b = match d.decode(&Packet::new_from_slice(0, 0, 1024, p)) { Ok(AudioBufferRef::F32(b)) => b, _ => return 0 };
         let n = b.frames().min(out.len() / self.ch as usize);
         let k = b.spec().channels.count();
         for c in 0..self.ch as usize { let s = b.chan(c.min(k - 1)); for i in 0..n { out[i * self.ch as usize + c] = (s[i] * 32768.).round().clamp(-32768., 32767.) as i16; } }
@@ -190,11 +216,12 @@ pub fn register(n: &mut Nats) {
     n.n("config", |vm, a| { let c = &mv(a.j(0)).tracks[a.u(2) as usize].config; Ok(vm.arr_bytes(c) as u64) });
     n.n("sort", |_, a| Ok(mv(a.j(0)).tracks[a.u(2) as usize].hevc() as u64));
     n.n("sets", |vm, a| { let c = mv(a.j(0)).tracks[a.u(2) as usize].sets().1; Ok(vm.arr_bytes(&c) as u64) });
-    n.n("sound", |_, a| Ok(Aac::new(&mv(a.j(0)).tracks[a.u(2) as usize].config).map_or(0, crate::handle)));
+    n.n("sound", |vm, a| Ok(Aac::on(vm, &mv(a.j(0)).tracks[a.u(2) as usize].config).map_or(0, crate::handle)));
     n.n("rate", |_, a| Ok(aac(a.j(0)).rate as u64));
     n.n("channels", |_, a| Ok(aac(a.j(0)).ch as u64));
+    n.n("most", |_, a| Ok(aac(a.j(0)).most as u64));
     n.n("closeSound", |_, a| { unsafe { drop(Box::from_raw(a.j(0) as usize as *mut Aac)) } Ok(0) });
-    n.n("resetSound", |_, a| { aac(a.j(0)).d.reset(); Ok(0) });
+    n.n("resetSound", |_, a| { aac(a.j(0)).reset(); Ok(0) });
     n.n("decode", |vm, a| {
         let p = bytes(vm, a.r(2), a.u(3) as usize);
         let o = vm.heap.bytes(a.r(4));
@@ -214,10 +241,25 @@ mod tests {
         let m = movie(find(&d, &[b"moov"]).unwrap()).unwrap();
         for t in &m.tracks { println!("{} {}x{} turn {} {} Hz {} ch, {} samples, {} key, {} us", String::from_utf8_lossy(&t.codec), t.w, t.h, t.turn, t.rate, t.ch, t.s.len(), t.s.iter().filter(|s| s.key).count(), m.us); }
         let t = m.tracks.iter().find(|t| !t.video).unwrap();
-        let mut a = Aac::new(&t.config).unwrap();
+        let mut a = Aac::new(&t.config, &mut |_, _, _| None).unwrap();
         let (mut o, mut all) = ([0i16; 4096], vec![]);
         for s in &t.s { let n = a.decode(&d[s.at as usize..][..s.size as usize], &mut o); all.extend(o[..n].iter().flat_map(|v| v.to_le_bytes())); }
         println!("{} Hz {} ch, {} bytes, first time {} us", a.rate, a.ch, all.len(), t.s[0].time);
         std::fs::write(p + ".pcm", all).unwrap();
+    }    /// What Instagram sends: stereo with 1024 and 2048 samples in a packet, and mono. Without a decoder it is as long as it would be with one.
+    #[test]
+    fn a_kind_that_only_the_computer_knows() {
+        for (c, want) in [([0xf9, 0x48, 0x44, 0x22, 0x3c, 0xc0], (42, 44100, 2, 1024)), ([0xf9, 0x48, 0x44, 0x62, 0x3c, 0xc0], (42, 44100, 2, 2048)), ([0xf9, 0x48, 0x24, 0x21, 0x3c, 0xc0], (42, 44100, 1, 1024))] {
+            assert_eq!(config(&c), Some(want));
+            let mut asked = 0;
+            let mut a = Aac::new(&c, &mut |b, rate, ch| { asked += 1; assert_eq!((b, rate, ch), (&c[..], want.1, want.2)); None }).unwrap();
+            let mut o = [7i16; 8192];
+            let n = want.3 * want.2 as usize;
+            assert_eq!((asked, a.rate, a.ch, a.decode(&[1, 2, 3], &mut o)), (1, want.1, want.2, n));
+            assert!(o[..n].iter().all(|v| *v == 0) && o[n] == 7);
+        }
+        // HE-AAC is ours, and nobody is asked
+        assert_eq!(config(&[0x2b, 0x92, 0x08, 0x00]), Some((5, 22050, 2, 0)));
+        assert!(Aac::new(&[0x2b, 0x92, 0x08, 0x00], &mut |_, _, _| panic!()).is_some());
     }
 }
