@@ -86,8 +86,11 @@ Tempat penyimpanan mungkin penuh.
 Apps
 Aplikasi
 
-RAM of the whole system, limit {0} MB
-RAM seluruh sistem, batas {0} MB
+RAM of the whole system
+RAM seluruh sistem
+
+RAM of the whole system, {0} {0|app|apps} open
+RAM seluruh sistem, {0} aplikasi terbuka
 
 Clear data
 Hapus data
@@ -1203,3 +1206,9 @@ Tekan tombol yang akan menjadi tombol lain.
 
 Space
 Spasi
+
+Too many apps are open. Close one of them first.
+Terlalu banyak aplikasi yang terbuka. Tutup salah satunya dulu.
+
+Apps that are open keep what they have. This is for those that you open from now on.
+Aplikasi yang sedang terbuka tetap seperti semula. Ini berlaku untuk aplikasi yang dibuka mulai sekarang.

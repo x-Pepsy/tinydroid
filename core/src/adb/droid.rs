@@ -18,6 +18,9 @@ pub async fn run(sh: &mut Sh, a: &[String], name: &str, fd: &Fds) -> Option<i32>
     // what Java answers
     let ask = async |a: &[String]| -> i32 { let (c, o, e) = cx.java(a).await; if !o.is_empty() { fd.o.write(cx, o.as_bytes()).await; } if !e.is_empty() { fd.e.write(cx, e.as_bytes()).await; } c };
     let arg = |i: usize| a.get(i).map_or("", |x| x.as_str());
+    if let Some(s) = far::whose(cx, name, a) { return Some(far::run(cx, s, &sh.cwd, a, fd).await); }
+    // does an app get a process beside this one, instead of the place of it?
+    let beside = cx.vm().ext.fw.mate.on;
     Some(match name {
         "getprop" => {
             if arg(1).is_empty() || arg(1) == "-T" { let mut v = cx.vm().props.clone(); v.sort(); let mut w = W::new(cx, &fd.o); for (k, x) in v { w.put(format!("[{k}]: [{x}]\n")).await; } w.end().await; return Some(0); }
@@ -110,7 +113,7 @@ pub async fn run(sh: &mut Sh, a: &[String], name: &str, fd: &Fds) -> Option<i32>
             match v.get(1).map_or("", |x| x) { "install" => install(cx, sh, &v, fd).await, "install-create" | "install-write" | "install-commit" | "install-abandon" => session(cx, sh, &v, fd).await, _ => ask(&v).await }
         }
         "cmd" => match arg(1) { "" | "-l" => say("Currently running services:\n  activity\n  package\n  settings\n  window\n".into()).await, "activity" => ask(&[&["am".to_string()], &a[2..]].concat()).await, "settings" | "appops" | "content" => ask(&a[1..]).await, "window" => { let v: Vec<String> = std::iter::once("wm".to_string()).chain(a[2..].iter().cloned()).collect(); return Box::pin(run(sh, &v, "wm", fd)).await; } "input" => input(cx, &a[1..], fd).await, "statusbar" | "uimode" | "notification" | "connectivity" | "wifi" | "phone" | "jobscheduler" | "overlay" | "shortcut" | "power" | "battery" | "deviceidle" | "device_config" | "stats" => err(format!("cmd: {} has no commands in Tinydroid\n", arg(1))).await, x => { err(format!("cmd: Can't find service: {x}\n")).await; 20 } },
-        "am" if arg(1) == "instrument" && a.iter().any(|x| x == "-w") => match ask(a).await { 0 => cx.follow(vec![]).await, r => r },
+        "am" if arg(1) == "instrument" && a.iter().any(|x| x == "-w") => match ask(a).await { 0 if beside => match far::opened(cx).await { Some(s) => tests(cx, &fd.o, || !cx.vm().ext.fw.mate.others.contains_key(&s)).await, None => 1 }, 0 => cx.follow(vec![]).await, r => r },
         // the app opens in another process, and there one sees how long that took
         "am" if matches!(arg(1), "start" | "start-activity") && a.iter().any(|x| x == "-W") => {
             let t = cx.vm().host.wall_ms();
@@ -118,7 +121,8 @@ pub async fn run(sh: &mut Sh, a: &[String], name: &str, fd: &Fds) -> Option<i32>
             let away = c == 0 && !o.contains("Status: ");
             fd.o.write(cx, o.as_bytes()).await;
             fd.e.write(cx, e.as_bytes()).await;
-            if away { cx.follow(vec!["am".into(), "waited".into(), t.to_string()]).await } else { c }
+            let w = vec!["am".into(), "waited".into(), t.to_string()];
+            if !away { c } else if beside { far::follow(cx, &sh.cwd, &w, fd).await } else { cx.follow(w).await }
         }
         "monkey" => monkey(cx, a, fd).await,
         "am" | "settings" | "svc" | "content" | "appops" | "ime" => ask(a).await,
@@ -306,6 +310,21 @@ async fn monkey(cx: &Cx, a: &[String], fd: &Fds) -> i32 {
     let (all, seed) = (val("--all").and_then(|x| x.parse().ok()).unwrap_or(many), val("-s").and_then(|x| x.parse::<u32>().ok()).unwrap_or(0));
     let rest = |n: u32| { let mut w = a[..a.len() - 1].to_vec(); if val("--all").is_none() { w.extend(["--all".into(), all.to_string()]); } w.push(n.to_string()); w };
     let wait = val("--throttle").and_then(|x| x.parse::<u64>().ok()).unwrap_or(0).clamp(5, 60_000) * 1_000_000;
+    if pkg(cx) != *p && cx.vm().ext.fw.mate.on {
+        let mut n = many;
+        loop {
+            let (c, o, e) = cx.java(&["monkey".to_string(), "-p".into(), p.clone(), "1".into()]).await;
+            if c != 0 { fd.o.write(cx, o.as_bytes()).await; fd.e.write(cx, e.as_bytes()).await; return c; }
+            let Some(s) = far::opened(cx).await else { return 1 };
+            cx.vm().ext.fw.mate.far.left = n - 1;
+            let r = far::run(cx, s, "/", &rest(n - 1), fd).await;
+            let m = &cx.vm().ext.fw.mate;
+            n = m.far.left;
+            if m.others.contains_key(&s) || n == 0 { return r; }
+            if r != 0 { fd.o.write(cx, format!("// CRASH: {p} (pid {PID})\n** Monkey aborted due to error.\nEvents injected: {}\n", all - n).as_bytes()).await; return 1; }
+            if n < 2 { return 0; }
+        }
+    }
     if pkg(cx) != *p {
         let (c, o, e) = cx.java(&["monkey".to_string(), "-p".into(), p.clone(), "1".into()]).await;
         if c != 0 { fd.o.write(cx, o.as_bytes()).await; fd.e.write(cx, e.as_bytes()).await; return c; }
@@ -316,6 +335,7 @@ async fn monkey(cx: &Cx, a: &[String], fd: &Fds) -> i32 {
     let mut x = (seed.wrapping_mul(1000) + many + 1).wrapping_mul(0x9e37_79b9) | 1;
     let mut any = move |k: u32| { x ^= x << 13; x ^= x >> 17; x ^= x << 5; (x >> 4) % k.max(1) };
     for left in (1..=many).rev() {
+        far::left(cx, left);
         if cx.leaving() {
             if cx.vm().exit_code.is_none_or(|c| c == 0) { return cx.follow(rest(left)).await; }
             fd.o.write(cx, format!("// CRASH: {p} (pid {PID})\n** Monkey aborted due to error.\nEvents injected: {}\n", all - left).as_bytes()).await;
@@ -337,6 +357,7 @@ async fn monkey(cx: &Cx, a: &[String], fd: &Fds) -> i32 {
         }
         cx.sleep(wait).await;
     }
+    far::left(cx, 0);
     fd.o.write(cx, format!("{}Events injected: {all}\n## Network stats: elapsed time=0ms (0ms mobile, 0ms wifi, 0ms not connected)\n{}", if a.iter().any(|x| x.starts_with("-v")) { format!(":Monkey: seed={seed} count={all}\n:AllowPackage: {p}\n") } else { String::new() }, if a.iter().any(|x| x.starts_with("-v")) { "// Monkey finished\n" } else { "" }).as_bytes()).await;
     0
 }
@@ -351,28 +372,32 @@ pub async fn follow(cx: Cx, v2: bool, words: Vec<String>, rx: Rc<Pipe>, tx: Rc<P
         if v2 { tx.q.borrow_mut().extend([3, 1, 0, 0, 0, r as u8]); }
         return;
     }
-    let (out, mut f, mut at) = (if v2 { Io::Packet(1, tx.clone(), false) } else { Io::Pipe(tx.clone()) }, None, 0);
+    let out = if v2 { Io::Packet(1, tx.clone(), false) } else { Io::Pipe(tx.clone()) };
+    let r = tests(&cx, &out, || { rx.q.borrow_mut().clear(); cx.leaving() }).await;
+    if v2 { tx.q.borrow_mut().extend([3, 1, 0, 0, 0, r as u8]); }
+}
+/// What the tests of an app say until they are done, or their process has ended (`gone`)
+async fn tests(cx: &Cx, out: &Io, gone: impl Fn() -> bool) -> i32 {
+    let (mut f, mut at) = (None, 0);
     let end = cx.vm().host.now() + 60_000_000_000;
-    let mut r = 1;
     'all: loop {
         // the process goes as soon as the tests are done: what they have said until then is there
-        let last = cx.leaving();
-        rx.q.borrow_mut().clear();
-        if f.is_none() { f = cx.system(|_| File::open(&cx, "/data/system/instrument", 0, 0)).ok(); }
-        let Some(f) = &f else { if last { break; } if cx.vm().host.now() > end { out.write(&cx, b"INSTRUMENTATION_FAILED: nothing has started\n").await; break; } cx.sleep(20_000_000).await; continue; };
+        let last = gone();
+        if f.is_none() { f = cx.system(|_| File::open(cx, "/data/system/instrument", 0, 0)).ok(); }
+        let Some(f) = &f else { if last { break; } if cx.vm().host.now() > end { out.write(cx, b"INSTRUMENTATION_FAILED: nothing has started\n").await; break; } cx.sleep(20_000_000).await; continue; };
         let mut h = [0; 4];
         // a piece is written at once with its length, and the last one is empty
         while let Ok(4) = f.read(at, &mut h) {
             let mut b = vec![0; word(&h) as usize];
-            if b.is_empty() { r = 0; break 'all; }
+            if b.is_empty() { return 0; }
             if f.read(at + 4, &mut b) != Ok(b.len()) { break; }
             at += 4 + b.len() as u64;
-            if !out.write(&cx, &b).await { break 'all; }
+            if !out.write(cx, &b).await { break 'all; }
         }
         if last { break; }
         cx.sleep(20_000_000).await;
     }
-    if v2 { tx.q.borrow_mut().extend([3, 1, 0, 0, 0, r]); }
+    1
 }
 fn code(k: &str) -> Option<i32> { if let Ok(n) = k.parse() { return Some(n); } let k = k.to_uppercase(); let k = k.strip_prefix("KEYCODE_").unwrap_or(&k); if k.len() == 1 && k.as_bytes()[0].is_ascii_uppercase() { return Some(29 + (k.as_bytes()[0] - b'A') as i32); } KEYS.split(' ').find_map(|x| { let (n, c) = x.split_once('=')?; if n == k { c.parse().ok() } else { None } }) }
 async fn input(cx: &Cx, a: &[String], fd: &Fds) -> i32 {

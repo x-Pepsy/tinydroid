@@ -104,7 +104,7 @@ static mut SOON: bool = false;
 unsafe extern "C" fn x_open(_v: *mut Vfs, n: *const c_char, f: *mut File, fl: c_int, out: *mut c_int) -> c_int {
     (*f).io = std::ptr::null();
     static mut K: u32 = 0;
-    let p = if n.is_null() { K += 1; format!("/data/cache/sqlite-{K}.tmp") } else { path(n) };
+    let p = if n.is_null() { K += 1; format!("/data/cache/sqlite-{}-{K}.tmp", (*VM).ext.fw.mate.slot) } else { path(n) };
     let o = if fl & 1 != 0 { 0 } else { 2 } | if fl & 4 != 0 { O_CREAT } else { 0 };
     let makes = fl & 0x804 == 0x804;
     if fl & 0x100 == 0 && !makes { fs().hasty(); }
@@ -157,13 +157,19 @@ unsafe extern "C" fn f_write(f: *mut File, b: *const u8, n: c_int, o: i64) -> c_
 unsafe extern "C" fn f_truncate(f: *mut File, n: i64) -> c_int { match fs().truncate((*f).h, n as u64) { Ok(()) => 0, Err(_) => 10 | 6 << 8 } }
 unsafe extern "C" fn f_sync(f: *mut File, _: c_int) -> c_int { fs().fsync((*f).h); 0 }
 unsafe extern "C" fn f_size(f: *mut File, o: *mut i64) -> c_int { match fs().fstat((*f).h) { Ok(s) => { *o = s.size as i64; 0 } Err(_) => 10 | 7 << 8 } }
+/// Is it the turn of this process (fw/mate.rs)?
+unsafe fn between(f: *mut File, on: bool) -> bool {
+    let n = CStr::from_ptr((*f).name).to_string_lossy();
+    !(*VM).ext.fw.mate.on || !n.starts_with("/data/system/") || fs().claim(&n, on, 3000)
+}
 unsafe extern "C" fn f_lock(f: *mut File, want: c_int) -> c_int {
     let me = f as usize;
     let l = lk((*f).id);
     let free = |x: usize| x == 0 || x == me;
     while (*f).level < want {
         match (*f).level {
-            0 => { if !free(l.pending) || !free(l.exclusive) { return 5; } l.shared += 1; (*f).level = 1; }
+            // (what belongs to the device is open in several processes: the first connection of one takes it for all of them there, the last one lets go)
+            0 => { if !free(l.pending) || !free(l.exclusive) || l.shared == 0 && !between(f, true) { return 5; } l.shared += 1; (*f).level = 1; }
             1 => { if !free(l.reserved) { return 5; } l.reserved = me; (*f).level = 2; }
             _ => { l.pending = me; (*f).level = 3; if l.shared > 1 { return 5; } l.exclusive = me; (*f).level = 4; }
         }
@@ -175,7 +181,7 @@ unsafe extern "C" fn f_unlock(f: *mut File, want: c_int) -> c_int {
     let l = lk((*f).id);
     if (*f).level <= want { return 0; }
     if want <= 1 { for x in [&mut l.reserved, &mut l.pending, &mut l.exclusive] { if *x == me { *x = 0; } } }
-    if want == 0 && (*f).level >= 1 { l.shared -= 1; }
+    if want == 0 && (*f).level >= 1 { l.shared -= 1; if l.shared == 0 { between(f, false); } }
     (*f).level = want;
     0
 }

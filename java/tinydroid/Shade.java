@@ -25,10 +25,10 @@ final class Shade {
     };
     private int dp(float v) { return Math.round(v * c.getResources().getDisplayMetrics().density); }
 
-    static void open() { if (now != null) { shut(); return; } if (Notes.shown().isEmpty()) return; now = new Shade(); }
+    static void open() { if (now != null) { shut(); return; } if (Notes.all().isEmpty()) return; now = new Shade(); }
     static void shut() { Shade s = now; now = null; if (s != null) s.w.removeView(s.all); }
     /** Some have come or gone */
-    static void changed() { if (now == null) return; if (Notes.shown().isEmpty()) shut(); else now.fill(); }
+    static void changed() { if (now == null) return; if (Notes.all().isEmpty()) shut(); else now.fill(); }
 
     private Shade() {
         all.setBackgroundColor(0x99000000);
@@ -44,7 +44,7 @@ final class Shade {
     }
     private void fill() {
         l.removeAllViews();
-        List<StatusBarNotification> n = Notes.shown();
+        List<StatusBarNotification> n = Notes.all();
         boolean clear = false;
         // the newest one comes first
         for (int i = n.size() - 1; i >= 0; i--) {
@@ -62,7 +62,7 @@ final class Shade {
         if (!clear) return;
         TextView t = new TextView(c);
         t.setText(tr("Clear all")); t.setTextColor(Color.WHITE); t.setTextSize(14); t.setPadding(dp(16), dp(10), dp(16), dp(10)); t.setTypeface(Typeface.create("sans-serif-medium", 0));
-        t.setOnClickListener(v -> { for (StatusBarNotification s : Notes.shown()) if (s.isClearable()) { Notes.gone(s); send(s.getNotification().deleteIntent, null); } shut(); });
+        t.setOnClickListener(v -> { for (StatusBarNotification s : Notes.all()) if (s.isClearable()) { Notes.gone(s); send(s.getNotification().deleteIntent, null); } shut(); });
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2); p.gravity = Gravity.END;
         l.addView(t, p);
     }

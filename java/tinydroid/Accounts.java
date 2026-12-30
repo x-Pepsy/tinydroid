@@ -96,9 +96,22 @@ public abstract class Accounts extends IAccountManager.Stub {
         // it could not be read: the next one who asks tries again
         return m == null ? new TreeMap<>() : (all = m);
     }
-    private void keep(Kind k) { alone(() -> { JSONObject o = load(); if (k.l.isEmpty()) o.remove(k.type); else o.put(k.type, json(k)); save(o); return true; }); }
+    private void keep(Kind k) { change(o -> { if (k.l.isEmpty()) o.remove(k.type); else o.put(k.type, json(k)); return true; }); }
+    private interface Edit { /** false: there is nothing to write */ boolean in(JSONObject o) throws Exception; }
+    /** To read it, change something and write it back is one thing, for all apps that are open. */
+    private static void change(Edit e) {
+        alone(() -> {
+            Exception[] x = new Exception[1];
+            Mate.alone(() -> { try { JSONObject o = load(); if (e.in(o)) save(o); } catch (Exception y) { x[0] = y; } });
+            if (x[0] != null) throw x[0];
+            return true;
+        });
+        Mate.wrote("accounts");
+    }
+    /** Another app that is open has changed something. */
+    static void anew() { Accounts a = (Accounts) Services.get("account"); synchronized (a) { a.all = null; } }
     /** An app is gone, and with it everything that it knew about whom. */
-    static void gone(String pkg) { alone(() -> { JSONObject o = load(); boolean any = false; for (String t : new ArrayList<>(o.keySet())) if (o.getJSONObject(t).getString("pkg").equals(pkg)) { o.remove(t); any = true; } if (any) save(o); return true; }); }
+    static void gone(String pkg) { change(o -> { boolean any = false; for (String t : new ArrayList<>(o.keySet())) if (o.getJSONObject(t).getString("pkg").equals(pkg)) { o.remove(t); any = true; } return any; }); }
 
     // ---- who looks after them ----
     static final class Auth { ServiceInfo s; AuthenticatorDescription d; }

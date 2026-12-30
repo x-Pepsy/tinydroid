@@ -244,7 +244,8 @@ impl HostFs {
         for d in ["data/data", "data/app", "data/local/tmp", "data/misc", "data/user/0", "data/user_de/0", "data/system", "sdcard", "storage/emulated/0/Android/obb", "storage/emulated/0/Android/data", "mnt"] { let _ = std::fs::create_dir_all(format!("{data}/{d}")); }
         // Windows gives links only to administrators, so the image has a list of them
         let links = crate::disk::text(format!("{sys}/links.txt")).unwrap_or_default().lines().filter_map(|l| l.split_once('\t').map(|(a, b)| (a.to_string(), b.to_string()))).collect();
-        let _ = std::fs::remove_dir_all(format!("{data}/.gone"));
+        // (other apps may have files there that they have thrown away and still read)
+        if !super::mate::app() { let _ = std::fs::remove_dir_all(format!("{data}/.gone")); }
         crate::folders(data);
         let mut m = [0u64; 8];
         m[0] = 64;
@@ -513,6 +514,7 @@ impl Fs for HostFs {
     }
     fn soon(&self) -> u64 { if !self.late.is_empty() { 2_100_000_000 } else if ahead::waits() { ahead::LOOK } else if !self.held.is_empty() { LOOK } else { u64::MAX } }
     /// The end of this process. Windows would write all of the caches now: small files that were used last may stay, the rest goes.
+    fn claim(&mut self, p: &str, on: bool, ms: u64) -> bool { super::mate::claim(p, on, ms) }
     fn sync(&mut self) { let mut all = 0; let mut n = 0; self.thin(true, |x| { if x > 512 << 10 || all + x > 8 << 20 { return false; } all += x; n += 1; true }); if all > 0 { disk::wrote(&format!("({n} files of caches)"), all as usize, false); } }
     fn fstat(&mut self, h: u32) -> Result<Stat, i32> { info(self.fd(h)?).map(|i| self.stat_of(&i, self.fds[h as usize].as_ref().map_or("", |f| &f.name))).ok_or_else(last) }
     fn stat(&mut self, path: &str, _follow: bool) -> Result<Stat, i32> {

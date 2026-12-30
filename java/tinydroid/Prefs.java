@@ -21,10 +21,27 @@ public final class Prefs {
     private static synchronized String get(String k, String d) { String v = all().get(k); return v == null ? d : v; }
     /** null: as if it had never been chosen */
     private static synchronized void put(String k, String v) {
-        if (java.util.Objects.equals(v, v == null ? all().remove(k) : all().put(k, v))) return;
-        File n = new File(FILE.getPath() + ".new");
-        try (FileWriter w = new FileWriter(n)) { for (java.util.Map.Entry<String, String> e : all.entrySet()) w.write(e.getKey() + "=" + e.getValue() + "\n"); } catch (IOException e) { android.util.Log.w("tinydroid", "settings", e); return; }
-        n.renameTo(FILE);
+        if (java.util.Objects.equals(get(k, null), v)) return;
+        Mate.alone(() -> {
+            // (another app may have changed something else)
+            if (Mate.on()) all = null;
+            if (v == null) all().remove(k); else all().put(k, v);
+            StringBuilder s = new StringBuilder();
+            for (java.util.Map.Entry<String, String> e : all.entrySet()) s.append(e.getKey()).append('=').append(e.getValue()).append('\n');
+            Apps.write(FILE, s.toString().getBytes());
+        });
+        Mate.wrote("prefs");
+    }
+    /** Another app that is open has written them, say the settings of the home screen: what counts for all of them counts here at once, and the rest when an app opens next. */
+    static void anew() {
+        TreeMap<String, String> was, now;
+        synchronized (Prefs.class) { was = all; all = null; now = all(); }
+        if (was == null) return;
+        java.util.function.Predicate<String> other = k -> !java.util.Objects.equals(was.get(k), now.get(k));
+        if (other.test("languages")) { String v = languages(); Boot.speaks(v.isEmpty() ? android.os.SystemProperties.get("tinydroid.languages") : v); }
+        if (other.test("zone")) { String v = zone(); Boot.stands(v.isEmpty() ? android.os.SystemProperties.get("tinydroid.zone") : v); }
+        if (other.test("fps") || other.test("meter")) apply();
+        if (other.test("fps") || other.test("game")) decide();
     }
 
     /** The rates to choose from; 0 is for as many as there is something new, up to 60. */
@@ -189,6 +206,14 @@ public final class Prefs {
         Sys.host("game " + (on ? 1 : 0));
     }
 
+    /** Is it this one in which somebody wants to say what the keys do? */
+    static void edits() {
+        String e = get("edit-keys", "");
+        // (with windows the home screen is there all the time, and has asked for it itself)
+        if (e.isEmpty() || Mate.on() && Pm.get().home()) return;
+        keys(null);
+        if (e.equals(Pm.get().app.packageName)) KeyEditor.soon(100);
+    }
     /** The app is known: what was chosen for it, and what it needs. */
     static void begin() {
         String s = android.os.SystemProperties.get("tinydroid.rotate", "");
@@ -196,8 +221,7 @@ public final class Prefs {
         try { Wm.user = Integer.parseInt(s.isEmpty() ? get(rotate(), "0") : s) & 3; } catch (NumberFormatException e) { }
         if (get(own("full"), "0").equals("1")) Sys.host("full 1");
         // (another one may have opened instead)
-        String e = get("edit-keys", ""); keys(null);
-        if (e.equals(Pm.get().app.packageName)) KeyEditor.soon(100);
+        edits();
         unity = !Pm.get().home() && Pm.get().unity();
         decide();
         // it lies already if the window does

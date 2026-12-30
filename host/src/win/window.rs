@@ -1,7 +1,7 @@
 //! The device in a window of its own: picture, mouse, wheel, keys, and files that are dropped on it.
-//! There is one window, so its state is static; everything runs on the thread of the device.
+//! There is one window in a process, so its state is static; everything runs on the thread of the device.
 use super::api::*;
-use super::{carry, one};
+use super::{carry, mate, one};
 use tinydroid_core::fw::view::{Form, FORMS};
 use tinydroid_core::gfx::geom::IRect;
 use tinydroid_core::machine::Machine;
@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 /// What the window wants from the program
 #[derive(Debug, Clone, PartialEq)]
-pub enum Ask { Install(String), Say(String), /* an address from the browser */ Link(String), Net, Fps(u32), /* hold it another way */ Turn, /* count pictures */ Meter, /* fill the monitor */ Full(bool), Game(&'static str), /* the shape of the device (view::FORMS) */ Shape(&'static str), Close }
+pub enum Ask { Install(String), Say(String), /* an address from the browser */ Link(String), Net, Fps(u32), /* hold it another way */ Turn, /* count pictures */ Meter, /* fill the monitor */ Full(bool), Game(&'static str), /* the shape of the device (view::FORMS) */ Shape(&'static str), /* somebody has touched this window */ Front, /* it was put away, and is there again */ Back, /* its user has closed it */ Close, /* the program is told to end */ End }
 enum In { Touch(i32, f32, f32), /* where the mouse is, how far to go, whether that is a notch of a wheel */ Wheel(f32, f32, f32, f32, bool), /* down or up, code, shift and the like */ Key(bool, i32, i32), Text(String), /* what an input method is working on */ Half(String) }
 struct State {
     wnd: H, tick: H, dev: (i32, i32), dots: i32, bar: i32, client: (i32, i32), at: Rect,
@@ -34,16 +34,24 @@ struct State {
     /// keys that are down, whether somebody writes text, whether the character of the last key is not wanted
     /* which keys are down, and what each went down as */ held: Vec<(usize, i32)>, /* an input method works on something; where its list of words belongs, in points of the device */ half: bool, caret: [i32; 4], typing: bool, mute: bool,
     game: bool, how: u8, /* when the mouse has moved last and where, and whether one sees it */ mouse: (i32, i32), moved: Option<Instant>, gone: bool,
+    /// nobody sees the home screen, but it goes on: because an app was started and not the home screen, or because its user has closed it while apps are open
+    hid: Hid, /* it is an icon in the task bar */ small: bool,
 }
+#[derive(Clone, Copy, PartialEq)]
+pub enum Hid { No, Yet, Closed }
 static mut S: State = State {
     wnd: 0, tick: 0, dev: (0, 0), dots: 320, bar: 44, client: (0, 0), at: Rect { l: 0, t: 0, r: 0, b: 0 }, input: Vec::new(), asks: Vec::new(), down: false, hover: -1, press: -1, high: 0,
     whole: false, need: None, came: None, alone: None, parts: carry::Parts::NONE, again: Rect { l: 0, t: 0, r: 0, b: 0 }, when: 0, about: true,
     net: true, fps: 0, shown: false, old: 0, font: 0, leaving: false, modal: false, busy: false, turn: None, helper: 0, first: None, drawn: false, next: 0, place: Rect { l: 0, t: 0, r: 0, b: 0 },
-    big: false, wish: false, up: false, back: Rect { l: 0, t: 0, r: 0, b: 0 }, later: None, stays: false, zoom: 1., free: false, fine: false, form: None, side: 0, base: 0, per: 96, told: (0, 0, 0), asked: None, wide: false, askew: false, held: Vec::new(), half: false, caret: [0; 4], typing: false, mute: false, game: false, how: 0, mouse: (0, 0), moved: None, gone: false,
+    big: false, wish: false, up: false, back: Rect { l: 0, t: 0, r: 0, b: 0 }, later: None, stays: false, zoom: 1., free: false, fine: false, form: None, side: 0, base: 0, per: 96, told: (0, 0, 0), asked: None, wide: false, askew: false, held: Vec::new(), half: false, caret: [0; 4], typing: false, mute: false, game: false, how: 0, mouse: (0, 0), moved: None, gone: false, hid: Hid::No, small: false,
 };
 #[allow(static_mut_refs)]
 fn s() -> &'static mut State { unsafe { &mut S } }
 pub const CLASS: &str = "Tinydroid";
+/// Windows of apps have another name, so that a second start finds the home screen (one.rs)
+pub const APP: &str = "TinydroidApp";
+#[link(name = "user32")]
+extern "system" { fn IsWindowVisible(w: H) -> i32; fn GetForegroundWindow() -> H; fn GetClassNameW(w: H, s: *mut u16, n: i32) -> i32; fn GetTopWindow(w: H) -> H; fn GetWindow(w: H, what: u32) -> H; }
 const STYLE: u32 = 0x02cf_0000; // a normal window; what lies in it is left alone (gl.rs)
 const DARK: u32 = 0x1c0f0a; // colours are 0xBBGGRR here
 const LIGHT: u32 = 0xffe7db;
@@ -90,7 +98,7 @@ pub fn begin(dots: Option<i32>, form: Option<Form>) -> (i32, i32, i32) {
     (t.free, t.form, t.base, t.per) = (true, form, dots.unwrap_or(usual(1080).2), dpi());
     let left = std::env::var(ROOM).ok().and_then(|v| <[i32; 5]>::try_from(v.split(' ').filter_map(|x| x.parse().ok()).filter(|n| *n > 0).collect::<Vec<i32>>()).ok());
     std::env::remove_var(ROOM);
-    let Some([w, h, base, per, side]) = left.filter(|_| unsafe { IsWindow(t.old) } != 0) else { let d = first(); t.side = d.0.min(d.1); return d };
+    let Some([w, h, base, per, side]) = left.filter(|_| mate::app() || unsafe { IsWindow(t.old) } != 0) else { let d = first(); t.side = d.0.min(d.1); return d };
     (t.base, t.per, t.side) = (base, per, side);
     form.map_or((w, h, base), |f| f.within((w, h), f.lies))
 }
@@ -127,9 +135,9 @@ pub fn formed(d: (i32, i32, i32)) -> (i32, i32, i32) {
     f.within(if f.lies { (k.0, k.1) } else { (k.1, k.0) }, f.lies)
 }
 /// What this window leaves for the device of the next one: width, height, dots per inch, those of the monitor, and `side`
-const ROOM: &str = "TINYDROID_ROOM";
+pub const ROOM: &str = "TINYDROID_ROOM";
 /// And if this one is maximized: where it was before
-const BEFORE: &str = "TINYDROID_BEFORE";
+pub const BEFORE: &str = "TINYDROID_BEFORE";
 /// `made`: the device as nobody has turned it. If the window has turned with it, that was for this app alone.
 pub fn leave(made: (i32, i32)) {
     let t = s();
@@ -189,7 +197,7 @@ pub fn inherit(old: H) { if unsafe { IsWindow(old) } != 0 { s().old = old; } }
 pub fn open(w: i32, h: i32, net: bool) {
     unsafe {
         let inst = GetModuleHandleW(std::ptr::null());
-        let name = wide(CLASS);
+        let name = wide(if mate::app() { APP } else { CLASS });
         let icon = LoadIconW(inst, 1);
         let c = WndClass { size: std::mem::size_of::<WndClass>() as u32, style: 0, f: message, cx: 0, wx: 0, inst, icon, cursor: LoadCursorW(0, 32512), back: 0, menu: 0, name: name.as_ptr(), small: icon };
         RegisterClassExW(&c);
@@ -374,7 +382,7 @@ pub fn handle() -> H { s().wnd }
 pub fn device() -> (i32, i32, i32) { let t = s(); (t.dev.0, t.dev.1, t.dots) }
 pub fn dots(n: i32) { s().dots = n; }
 /// Can the window take a picture? One that nobody sees need not be drawn.
-pub fn ready() -> bool { let t = s(); !t.leaving && (!t.shown || unsafe { IsIconic(t.wnd) } == 0) }
+pub fn ready() -> bool { let t = s(); !t.leaving && t.hid == Hid::No && (!t.shown || unsafe { IsIconic(t.wnd) } == 0) }
 /// Memory for the next picture. The window keeps what is in it. So a sheet is needed only as long as something moves, or if the window has another size than the device,
 /// or until it is there. Without one parts come through `show`.
 pub fn kept(w: i32, h: i32, moving: bool) -> Option<Sheets> {
@@ -477,6 +485,9 @@ unsafe fn choose() {
 pub fn chosen(n: u8) { s().how = n; }
 unsafe fn toggle() { let on = !s().big; fill(on); s().asks.push(Ask::Full(on)); }
 /// What the device runs with now
+/// Do apps get the network?
+pub fn net(on: bool) { s().net = on; bar_changed(); }
+pub fn nets() -> bool { s().net }
 pub fn fps(n: u32) { let t = s(); if t.fps != n { t.fps = n; if t.shown { bar_changed(); } } }
 /// Something has happened on another thread.
 pub fn wake() { unsafe { PostMessageW(s().wnd, 0, 0, 0); } }
@@ -550,10 +561,15 @@ unsafe extern "system" fn message(w: H, m: u32, a: usize, b: isize) -> isize {
     }
     match m {
         one::WELL => return one::version() as isize,
+        one::SHOW => { if t.hid == Hid::No { return 0; } front(); return 1; }
+        0x06 => if a & 0xffff != 0 && t.shown { t.asks.push(Ask::Front); },
+        // the cross, Alt+F4 or the menu of the task bar; whatever else wants to end the program sends the next message by itself
+        0x112 if a & 0xfff0 == 0xf060 => { t.asks.push(Ask::Close); return 0; }
         // from another process of this program
         0x4a => {
             let c = &*(b as *const one::Copied);
             if c.n > 1 << 20 || c.p.is_null() { return 0; }
+            if t.hid != Hid::No { front(); }
             let s = String::from_utf8_lossy(std::slice::from_raw_parts(c.p, c.n as usize)).into_owned();
             match (c.kind, s.split_once('\n')) {
                 (one::LINK, Some((d, u))) if d.eq_ignore_ascii_case(&data()) => t.asks.push(Ask::Link(u.into())),
@@ -582,6 +598,7 @@ unsafe extern "system" fn message(w: H, m: u32, a: usize, b: isize) -> isize {
         0x05 => {
             // the size it had before it was maximized may be that of a device that stood
             if a == 0 && t.wide && !t.big { t.askew = true; }
+            if a == 1 { t.small = true; } else if std::mem::take(&mut t.small) { t.asks.push(Ask::Back); }
             if a != 1 { t.wide = a == 2; }
             if a != 1 && t.wnd != 0 { if t.font != 0 { DeleteObject(t.font); t.font = 0; } layout(); InvalidateRect(w, std::ptr::null(), 0); }
             return 0;
@@ -679,8 +696,8 @@ unsafe extern "system" fn message(w: H, m: u32, a: usize, b: isize) -> isize {
             if b & 8 != 0 || b == 0 { let x = if b == 0 { String::new() } else { worded(8) }; if t.half || !x.is_empty() { t.half = !x.is_empty(); t.input.push(In::Half(x)); } }
             return 0;
         }
-        0x10 => { t.asks.push(Ask::Close); return 0; }
-        0x16 => { if a != 0 { t.asks.push(Ask::Close); let e = Instant::now() + Duration::from_secs(3); while Instant::now() < e { step(); } } return 0; }
+        0x10 => { t.asks.push(Ask::End); return 0; }
+        0x16 => { if a != 0 { t.asks.push(Ask::End); let e = Instant::now() + Duration::from_secs(3); while Instant::now() < e { step(); } } return 0; }
         0x233 => {
             let (q, f) = (far("shell32.dll", c"DragQueryFileW"), far("shell32.dll", c"DragFinish"));
             if q != 0 && f != 0 {
@@ -779,7 +796,7 @@ pub fn pump(m: &mut Machine) {
         // an app starts with an empty window: wait for what it draws itself, but not for ever. It may say that it has drawn a moment after the picture has come, and
         // then no other one need follow for a long time
         let f = *t.first.get_or_insert_with(Instant::now);
-        if t.whole && (t.drawn || f.elapsed() > Duration::from_millis(if t.old == 0 { 300 } else { 4000 })) { reveal(); }
+        if t.whole && (t.drawn || f.elapsed() > Duration::from_millis(if t.old == 0 && !mate::app() { 300 } else { 4000 })) { reveal(); }
         return;
     }
     if t.big && !t.gone && !t.up && t.moved.is_some_and(|m| m.elapsed() > Duration::from_secs(3)) { t.gone = true; unsafe { SetCursor(0); } }
@@ -816,6 +833,7 @@ fn reveal() {
     std::env::remove_var("TINYDROID_LEFT");
     eprintln!("the window is there{}", took.map_or(String::new(), |(a, b)| format!(", {} ms after the one before ended ({} of them with its files)", unsafe { SINCE.saturating_sub(a) }, b.saturating_sub(a))));
     layout();
+    if t.hid != Hid::No { return; }
     unsafe {
         let o = std::mem::take(&mut t.old);
         let mut r = Rect::default();
@@ -828,7 +846,7 @@ fn reveal() {
                 shape(p);
             }
             // (the window was made for an app that has all of it: a game has a screen of its own)
-            else if t.dev.0 > t.dev.1 || t.game { GetWindowRect(t.wnd, &mut r); shape(r); }
+            else { if t.dev.0 > t.dev.1 || t.game { GetWindowRect(t.wnd, &mut r); shape(r); } if mate::app() { aside(); } }
             if t.wish { fill(true); }
             ShowWindow(t.wnd, 10);
             SetForegroundWindow(t.wnd);
@@ -864,6 +882,66 @@ fn reveal() {
         PostMessageW(o, GONE, 0, 0);
     }
 }
+/// An app opens beside the windows that are there, as far as the monitor has room for that; otherwise a little below the last one.
+unsafe fn aside() {
+    let (t, mut l) = (s(), vec![]);
+    for c in [CLASS, APP] {
+        let mut w = 0;
+        loop {
+            w = FindWindowExW(0, w, wide(c).as_ptr(), std::ptr::null());
+            if w == 0 { break; }
+            let mut r = Rect::default();
+            if w != t.wnd && IsWindowVisible(w) != 0 && IsIconic(w) == 0 && GetWindowRect(w, &mut r) != 0 { l.push((w, r)); }
+        }
+    }
+    let Some(first) = l.first().map(|x| x.0) else { return };
+    let (mut own, a) = (Rect::default(), monitor_of(first, false));
+    GetWindowRect(t.wnd, &mut own);
+    let (w, h) = (own.r - own.l, own.b - own.t);
+    // (windows have an edge that nobody sees)
+    const EDGE: i32 = 20;
+    let free = |x: i32, y: i32| x >= a.l - EDGE && x + w <= a.r + EDGE && l.iter().all(|(_, r)| x + w <= r.l + EDGE || x >= r.r - EDGE || y + h <= r.t + EDGE || y >= r.b - EDGE);
+    let high = |y: i32| y.min(a.b - h).max(a.t);
+    let at = l.iter().flat_map(|(_, r)| [(r.r, high(r.t)), (r.l - w, high(r.t))]).find(|p| free(p.0, p.1));
+    let (x, y) = at.unwrap_or_else(|| { let r = l.iter().find(|x| x.0 != first).or(l.first()).unwrap().1; ((r.l + 2 * EDGE).min(a.r - w).max(a.l), high(r.t + 2 * EDGE)) });
+    SetWindowPos(t.wnd, 0, x, y, 0, 0, 0x15);
+}
+/// This window comes to the front, wherever it was.
+pub fn front() {
+    let t = s();
+    let hid = std::mem::replace(&mut t.hid, Hid::No) != Hid::No;
+    if !t.shown { return; }
+    unsafe { if IsIconic(t.wnd) != 0 { ShowWindow(t.wnd, 9); } else if hid { ShowWindow(t.wnd, 5); }
+        // (whoever works in another program goes on there, and then it is only above the other windows of this one)
+        SetForegroundWindow(t.wnd);
+        if GetForegroundWindow() != t.wnd { above(t.wnd); } }
+}
+/// This window goes to where the upper one of our windows lies now, and stays below those of others that are above that.
+unsafe fn above(own: H) {
+    let (mut w, mut over) = (GetTopWindow(0), 0);
+    while w != 0 {
+        let mut b = [0u16; 32];
+        if IsWindowVisible(w) != 0 && IsIconic(w) == 0 && GetClassNameW(w, b.as_mut_ptr(), 32) > 0 && [CLASS, APP].iter().any(|c| wide(c).iter().zip(&b).all(|(x, y)| x == y)) { if w != own { SetWindowPos(own, over, 0, 0, 0, 0, 0x13); } return; }
+        (over, w) = (w, GetWindow(w, 2));
+    }
+}
+/// Nobody sees it any more, or not yet.
+pub fn hide(how: Hid) { let t = s(); t.hid = how; if t.shown { unsafe { ShowWindow(t.wnd, 0); } } }
+pub fn hidden() -> Hid { s().hid }
+/// It goes to the task bar.
+pub fn down() { unsafe { ShowWindow(s().wnd, 6); } }
+/// Windows lets only the program that somebody uses bring a window to the front: this one passes that on.
+pub fn may(pid: u32) { unsafe { AllowSetForegroundWindow(pid); } }
+/// Where this window is, or was before it filled the monitor, and whether it has been there for long. (Without the heap: mate::broke)
+pub fn lies() -> (Rect, bool) {
+    let (t, mut r) = (s(), Rect::default());
+    unsafe { if t.big { r = t.back; } else if t.shown && IsIconic(t.wnd) == 0 && IsZoomed(t.wnd) == 0 { GetWindowRect(t.wnd, &mut r); } (r, t.shown && GetTickCount64().wrapping_sub(SINCE) > 30_000) }
+}
+/// For an app that opens once more: where it was
+pub const PLACE: &str = "TINYDROID_PLACE";
+pub fn placed() { if let Ok(v) = std::env::var(PLACE) { std::env::remove_var(PLACE); if let [l, t, r, b] = v.split(' ').filter_map(|n| n.parse().ok()).collect::<Vec<i32>>()[..] { s().place = Rect { l, t, r, b }; } } }
+/// What `leave` has written down for the window of an app that opens beside this one: as big as this one, unless this one fills the monitor.
+pub fn lend(made: (i32, i32)) { for v in [ROOM, BEFORE] { std::env::remove_var(v); } let t = s(); if !t.big && unsafe { IsZoomed(t.wnd) } == 0 { leave(made); } }
 pub fn asks() -> Vec<Ask> {
     let t = s();
     if t.helper != 0 && unsafe { WaitForSingleObject(t.helper, 0) } == 0 {
@@ -898,7 +976,7 @@ pub fn shown() -> bool { s().shown }
 /// Has the next process been asked to take the window?
 pub fn leaving() -> bool { s().leaving }
 /// Is there no process before this one that would go on if this one ends?
-pub fn alone_here() -> bool { !s().leaving && (s().shown || s().old == 0) }
+pub fn alone_here() -> bool { !mate::app() && !s().leaving && (s().shown || s().old == 0) }
 /// The device does not get on. Should it end? (Asked by another thread, and in front of everything: a question that belongs to a window waits until that one answers.)
 pub fn stuck() -> bool {
     let q = if s().shown { [tr!("This app isn't responding."), "", tr!("Open it again? If not, Tinydroid keeps waiting.")] }

@@ -40,7 +40,7 @@ fn end(data: &str) {
     UNTIL.store(0, Ordering::Relaxed);
 }
 /// An app opens a page: "<name> <name>... <apk>", the names that it wants to hear from.
-fn expect(data: &str, s: &str) {
+pub fn expect(data: &str, s: &str) {
     let Some((names, apk)) = s.split_once(" /") else { return };
     let apk = format!("/{apk}");
     let mut l = list(data);
@@ -76,13 +76,16 @@ fn back(data: &str) -> Vec<String> {
     v.push(full(data));
     v
 }
+/// Does an app open a page? What `expect` wants to know
+pub fn asked(m: &mut Machine) -> Vec<String> {
+    if !m.vm.ext.fw.cmds.iter().any(|c| c.starts_with("return ")) { return vec![]; }
+    let (a, b): (Vec<String>, Vec<String>) = std::mem::take(&mut m.vm.ext.fw.cmds).into_iter().partition(|c| c.starts_with("return "));
+    m.vm.ext.fw.cmds = b;
+    a.into_iter().map(|c| c["return ".len()..].into()).collect()
+}
 /// Once in every turn of the device: does an app open a page, has an answer come, has it taken too long?
 pub fn turn(m: &mut Machine, data: &str) {
-    if m.vm.ext.fw.cmds.iter().any(|c| c.starts_with("return ")) {
-        let (a, b): (Vec<String>, Vec<String>) = std::mem::take(&mut m.vm.ext.fw.cmds).into_iter().partition(|c| c.starts_with("return "));
-        m.vm.ext.fw.cmds = b;
-        for c in a { expect(data, &c["return ".len()..]); }
-    }
+    for c in asked(m) { expect(data, &c); }
     let t = UNTIL.load(Ordering::Relaxed);
     if t == 0 { return; }
     if let Some(u) = crate::os::link::come() { arrived(m, data, &u); }

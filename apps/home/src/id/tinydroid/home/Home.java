@@ -20,7 +20,6 @@ import static tinydroid.Sys.tr;
 
 /** The home screen: a clock, what the whole system costs, and the apps. */
 public class Home extends Activity {
-    static final int LIMIT = 50;
     final Handler h = new Handler(Looper.getMainLooper());
     final List<Apps.App> apps = new ArrayList<>();
     final Map<String, Bitmap> icons = new HashMap<>();
@@ -66,8 +65,8 @@ public class Home extends Activity {
         row.setBaselineAligned(false);
         row.setPadding(dp(12), 0, dp(12), 0);
         used = text(24, 0xff0b2a6f, "sans-serif-medium");
-        TextView of = text(14, 0xff4a5a78, "sans-serif");
-        of.setText(tr("RAM of the whole system, limit {0} MB", LIMIT));
+        of = text(14, 0xff4a5a78, "sans-serif");
+        open(0);
         row.addView(used);
         LinearLayout.LayoutParams ol = new LinearLayout.LayoutParams(0, -2, 1); ol.setMarginStart(dp(10)); ol.bottomMargin = dp(2);
         row.addView(of, ol);
@@ -94,11 +93,16 @@ public class Home extends Activity {
         date.setText(new java.text.SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(l, "EEEEdMMMMy"), l).format(d));
         h.postDelayed(this, 60_000 - System.currentTimeMillis() % 60_000 + 20);
     } };
-    final Runnable meter = new Runnable() { int last = -1; public void run() {
+    private TextView of;
+    private int open;
+    private void open(int apps) { open = apps; of.setText(apps == 0 ? tr("RAM of the whole system") : tr("RAM of the whole system, {0} {0|app|apps} open", apps)); }
+    final Runnable meter = new Runnable() { int last = -1, full; public void run() {
         if (seen != Apps.turn && waiting == 0) reload();
         long[] m = Sys.memory();
-        int mb = Math.round((m[1] != 0 ? m[1] : m[0]) / 1024f);
-        if (mb != last) { last = mb; used.setText(mb + " MB"); gauge.set(mb / (float) LIMIT); }
+        // with those that are open in windows of their own. The gauge is full where all of them together begin to pack what they do not use (--budget); nobody has to end for that
+        int mb = Math.round(((m[1] != 0 ? m[1] : m[0]) + m[4]) / 1024f), n = (int) m[5], most = (int) m[6];
+        if (n != open) open(n);
+        if (mb != last || most != full) { last = mb; full = most; used.setText(mb + " MB"); gauge.set(most > 0 ? mb / (float) most : 0); }
         h.postDelayed(this, 2000);
     } };
 

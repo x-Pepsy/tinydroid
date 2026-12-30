@@ -7,7 +7,7 @@ import com.android.internal.net.VpnConfig;
 import java.io.*;
 
 /**
- * VpnService: who may make a network of its own was asked for that once (Ask), and gets one. Only one app runs at a time, and what an app for VPN sends to its server does not go
+ * VpnService: who may make a network of its own was asked for that once (Ask), and gets one. It is for that app alone: each has the network for itself, and what an app for VPN sends to its server does not go
  * through its own network. So nothing ever comes out of it, and what the app puts in reaches nobody.
  */
 final class Vpn {

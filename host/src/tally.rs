@@ -83,6 +83,10 @@ pub fn broke(code: u32, at: u32) {
     write(0, 0);
 }
 
+/// The process of an app has ended like that, and this one is the home screen (apps.rs).
+#[cfg(windows)]
+pub fn of(m: &mut Machine, apk: &str, code: u32, at: u32) { next(m, apk); broke(code, at); runs("id.tinydroid.home", "", false); }
+
 // ---- the file ----
 /// The day in UTC, how often, what (`note`), and the graphics card if one was used
 struct Crash { day: u64, times: u64, what: String, card: String }
@@ -122,10 +126,15 @@ fn write(pictures: u64, ns: u64) {
     let set = disk::text(format!("{d}/data/system/prefs")).unwrap_or_default();
     if !set.lines().any(|l| l.starts_with("stats=") && l != "stats=0") { return; }
     let f = format!("{d}/data/system/tally");
+    // (apps and the home screen add to it)
+    #[cfg(windows)]
+    os::mate::claim("tally", true, 500);
     // 0.11.4 has promised numbers without names: whoever has agreed to that has nothing else in this file until the new notice was closed, and what crashed before that stays without a name
     let fell = std::mem::take(&mut *lock(&FELL));
     let more = set.lines().any(|l| l == TOLD).then(|| (computer(), fell));
     let _ = std::fs::write(&f, add(&disk::text(&f).unwrap_or_default(), [os::most(), pictures, ns, CRASHES.swap(0, Relaxed) as u64], more));
+    #[cfg(windows)]
+    os::mate::claim("tally", false, 0);
 }
 /// The file as it was, and what this process adds to it. The first line has the numbers, the second one the computer, and then there is one for each crash.
 fn add(was: &str, now: [u64; 4], more: Option<([String; 6], Vec<Crash>)>) -> String {

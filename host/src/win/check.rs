@@ -340,34 +340,45 @@ unsafe extern "system" fn found(w: H, p: isize) -> i32 {
     let f = &mut *(p as *mut Found);
     let (mut pid, mut b) = (0, [0u16; 32]);
     GetWindowThreadProcessId(w, &mut pid);
-    if pid == f.pid && IsWindowVisible(w) != 0 { GetClassNameW(w, b.as_mut_ptr(), 32); if text(&b) == "Tinydroid" { f.w = w; return 0; } }
+    if pid == f.pid && IsWindowVisible(w) != 0 { GetClassNameW(w, b.as_mut_ptr(), 32); if matches!(&text(&b)[..], "Tinydroid" | window::APP) { f.w = w; return 0; } }
     1
 }
-struct Tour { log: String, port: u16, a: Adb, w: H, pid: u32, old: H }
+/// `w`, `pid` and `old` (its process) are those of the app that was opened last, and `home` those of the home screen, which is there all the time
+struct Tour { log: String, port: u16, a: Adb, w: H, pid: u32, old: H, home: (H, H) }
 fn window_of(pid: u32) -> H { let mut f = Found { pid, w: 0 }; unsafe { EnumWindows(found, &mut f as *mut _ as isize); } f.w }
 /// The process that wrote the last heading of the log
 fn latest(log: &str) -> u32 { read(log).lines().rev().find_map(|l| l.split_once(", process ").filter(|x| x.0.starts_with("---- "))?.1.split(':').next()?.parse().ok()).unwrap_or(0) }
 /// Wait for the window of another process than `not`.
 fn arrival(log: &str, not: u32, secs: u64) -> Option<(u32, H)> { let e = Instant::now() + Duration::from_secs(secs); loop { let p = latest(log); if p != 0 && p != not { let w = window_of(p); if w != 0 { return Some((p, w)); } } if Instant::now() > e || !rest(30) { return None; } } }
 impl Tour {
-    /// Do something that opens another app: how long until its window is there, has the process before ended, and does adb stay connected? None: no window has come
+    /// Do something that opens another app: how long until its window is there, do the others stay, and does adb stay connected? None: no window has come
     fn way(&mut self, pkg: &str, f: impl FnOnce(&mut Tour)) -> Option<(u128, bool, bool)> {
         let t = Instant::now();
         f(self);
         // a start that got stuck has said so in its log by then (`watch`)
         let (pid, w) = arrival(&self.log, self.pid, 100)?;
         let ms = t.elapsed().as_millis();
-        let gone = unsafe { WaitForSingleObject(self.old, 10_000) == 0 };
-        unsafe { CloseHandle(self.old); self.old = OpenProcess(0x10_1000, 0, pid); }
+        let stay = unsafe { WaitForSingleObject(self.home.1, 0) != 0 };
+        unsafe { if self.old != self.home.1 { CloseHandle(self.old); } self.old = OpenProcess(0x10_1000, 0, pid); }
         (self.pid, self.w) = (pid, w);
+        Some((ms, stay, self.there(pkg)))
+    }
+    /// Its user closes the app: how long until its process has ended, does the home screen stay, and adb?
+    fn shut(&mut self) -> Option<(u128, bool, bool)> {
+        let t = Instant::now();
+        unsafe { PostMessageW(self.w, 0x112, 0xf060, 0); while WaitForSingleObject(self.old, 0) != 0 { if t.elapsed().as_secs() > 10 || !rest(5) { return None; } } }
+        let ms = t.elapsed().as_millis();
+        unsafe { CloseHandle(self.old); (self.w, self.old) = self.home; }
+        Some((ms, unsafe { WaitForSingleObject(self.home.1, 0) != 0 }, self.there("id.tinydroid.home")))
+    }
+    fn there(&mut self, pkg: &str) -> bool {
         let e = Instant::now() + Duration::from_secs(20);
-        let there = loop { match self.a.shell(&format!("pidof {pkg}")) { Some(x) if x == "4321" => break true, None => break false, _ => {} } if Instant::now() > e || !rest(100) { break false; } };
-        Some((ms, gone, there))
+        loop { match self.a.shell(&format!("pidof {pkg}")) { Some(x) if x == "4321" => break true, None => break false, _ => {} } if Instant::now() > e || !rest(100) { break false; } }
     }
     /// The same, for the report. False: no use to go on.
     fn go(&mut self, r: &mut Report, what: &str, pkg: &str, f: impl FnOnce(&mut Tour)) -> bool {
-        let Some((ms, gone, there)) = self.way(pkg, f) else { r.is(false, &format!("{what}: its window did not appear within 100 seconds")); return false; };
-        r.is(gone && there, &format!("{what}: {ms} ms{}{}", if gone { "" } else { ", the process before it did not end" }, if there { ", adb stays connected" } else { ", adb lost its connection" }));
+        let Some((ms, stay, there)) = self.way(pkg, f) else { r.is(false, &format!("{what}: its window did not appear within 100 seconds")); return false; };
+        r.is(stay && there, &format!("{what}: {ms} ms{}{}", if stay { "" } else { ", the home screen has ended" }, if there { ", adb stays connected" } else { ", adb lost its connection" }));
         // the next app needs somebody who opens it
         if !there { match Adb::new(self.port) { Some(a) => { self.a = a; r.note("adb can be connected again"); } None => { r.note("adb cannot be connected again"); return false; } } }
         true
@@ -419,7 +430,8 @@ fn turns(r: &mut Report, a: &All) {
     let mut c = match a.start_with(&["--sys", &a.sys, "--data", &data, "--adb", &port.to_string(), "--game"], &out, &[("TINYDROID_GL", "gpu,direct")]) { Ok(c) => c, Err(e) => { r.is(false, &format!("{what}: {e}")); return; } };
     let mut go = || -> Option<()> {
         let (pid, w) = arrival(&log, 0, 60)?;
-        let mut t = Tour { log: log.clone(), port, a: Adb::new(port)?, w, pid, old: unsafe { OpenProcess(0x10_1000, 0, pid) } };
+        let h = unsafe { OpenProcess(0x10_1000, 0, pid) };
+        let mut t = Tour { log: log.clone(), port, a: Adb::new(port)?, w, pid, old: h, home: (w, h) };
         // the home screen may still be reading what is installed
         let e = Instant::now() + Duration::from_secs(20);
         while !t.a.shell("pm path id.tinydroid.suite")?.contains("package:") { if Instant::now() > e || !rest(200) { return None; } }
@@ -490,30 +502,42 @@ fn tour(r: &mut Report, a: &All) {
         let quiet = TcpStream::connect(("127.0.0.1", at));
         let c = Adb::new(at);
         r.is(c.is_some() && quiet.is_ok(), "adb connects to that window");
-        let mut t = match c { Some(a) => Tour { log: log.clone(), port: at, a, w, pid, old: unsafe { OpenProcess(0x10_1000, 0, pid) } }, None => return false };
+        let h = unsafe { OpenProcess(0x10_1000, 0, pid) };
+        let mut t = match c { Some(a) => Tour { log: log.clone(), port: at, a, w, pid, old: h, home: (w, h) }, None => return false };
         t.memory(r, "on the home screen");
         t.calm(r, "the home screen at rest");
         rates(r, &mut t.a);
         let open = |c: &str| { let c = c.to_string(); move |t: &mut Tour| { t.a.shell(&format!("am start -n {c}")); } };
         let suite = "id.tinydroid.suite/.Suite";
-        if !(t.go(r, "from the home screen to an app", "id.tinydroid.hello", open("id.tinydroid.hello/.MainActivity")) && t.go(r, "back with the Home button", "id.tinydroid.home", |t| t.button(1)) && t.go(r, "to another app", "id.tinydroid.suite", open(suite))) { return false; }
+        if !t.go(r, "an app opens in a window of its own", "id.tinydroid.hello", open("id.tinydroid.hello/.MainActivity")) { return false; }
+        let hello = t.pid;
+        t.button(1);
+        rest(500);
+        r.is(window_of(hello) != 0 && window_of(pid) != 0, "the Home button shows the home screen, and the app stays");
+        if !t.go(r, "another app beside it", "id.tinydroid.suite", open(suite)) { return false; }
+        r.is(window_of(hello) != 0, "three windows at the same time");
         let e = Instant::now() + Duration::from_secs(300);
         // (without an answer the app has ended in the middle of it)
         let done = loop { match t.a.shell("logcat -d -v raw -s Suite:I") { Some(x) if x.lines().any(|l| l.trim() == "done") => break true, None => { r.note("adb lost its connection: the app stopped halfway"); break false } _ => {} } if Instant::now() > e || !rest(500) { break false; } };
         r.is(done, "the test app runs in the window");
         t.memory(r, "in the test app");
-        if !(t.go(r, "straight from one app to another", "id.tinydroid.hello", open("id.tinydroid.hello/.MainActivity")) && t.go(r, "to the home screen again", "id.tinydroid.home", |t| t.button(1)) && t.go(r, "to the app once more", "id.tinydroid.hello", open("id.tinydroid.hello/.MainActivity"))) { return false; }
-        // the same way there and back some more times: it once took a second now and then, because the window waited for a picture that nobody had to paint
+        // both of them are closed, one after the other
+        let last = t.shut();
+        r.is(matches!(last, Some((_, true, true))) && window_of(hello) != 0, &format!("closing its window ends that app, and nothing else: {}", last.map_or("it did not end within 10 seconds".into(), |x| format!("{} ms", x.0))));
+        unsafe { PostMessageW(window_of(hello), 0x112, 0xf060, 0); }
+        let e = Instant::now() + Duration::from_secs(10);
+        while window_of(hello) != 0 && Instant::now() < e && rest(50) {}
+        // there and back some more times: it once took a second now and then, because the window waited for a picture that nobody had to paint
         let mut ways = [vec![], vec![]];
         for k in 0..12 {
-            let w = if k % 2 == 0 { t.way("id.tinydroid.home", |t| t.button(1)) } else { t.way("id.tinydroid.hello", open("id.tinydroid.hello/.MainActivity")) };
+            let w = if k % 2 == 0 { t.way("id.tinydroid.hello", open("id.tinydroid.hello/.MainActivity")) } else { t.shut() };
             match w { Some((ms, true, true)) => ways[k % 2].push(ms.to_string()), _ => break }
         }
-        r.is(ways[1].len() == 6, &format!("six times there and back: to the home screen {} ms, to the app {} ms", ways[0].join(" "), ways[1].join(" ")));
-        if ways[1].len() < 6 { return false; }
-        // closed with an app in front, which gets a moment to save
-        unsafe { PostMessageW(t.w, 0x10, 0, 0); }
-        let old = t.old;
+        r.is(ways[1].len() == 6, &format!("opened and closed six times: open after {} ms, gone after {} ms", ways[0].join(" "), ways[1].join(" ")));
+        if ways[1].len() < 6 || !t.go(r, "to the app once more", "id.tinydroid.hello", open("id.tinydroid.hello/.MainActivity")) { return false; }
+        // the whole device is closed, as when Windows shuts down, with an app that is open and gets a moment to save
+        unsafe { PostMessageW(t.home.0, 0x10, 0, 0); }
+        let old = t.home.1;
         let t0 = Instant::now();
         let mut code = 1;
         let gone = unsafe { while WaitForSingleObject(old, 0) != 0 && t0.elapsed().as_secs() < 10 { if !rest(50) { break; } } GetExitCodeProcess(old, &mut code); WaitForSingleObject(old, 0) == 0 };

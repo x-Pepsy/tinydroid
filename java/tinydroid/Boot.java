@@ -57,6 +57,7 @@ public final class Boot {
         // an archive is unpacked while the home screen is there, then the app opens
         if (Bundles.named(file)) { Bundles.wanted = file; file = "/system/app/home.apk"; intent = ""; }
         String why = Apps.arrive(file);
+        if (why != null && Mate.on()) Mate.no(why);
         if (why != null) { Sys.host("toast 6000 " + why); file = "/system/app/home.apk"; intent = ""; }
         Apps.lent();
         Prefs.start();
@@ -119,6 +120,7 @@ public final class Boot {
         else try { Pm.get().install(file); return null; } catch (Exception e) { android.util.Log.e("tinydroid", "cannot be opened: " + file, e); why = tr("{0} can't be opened because the file is damaged. Install the app again.", name); }
         android.util.Log.e("tinydroid", "in /data/app: " + java.util.Arrays.toString(new java.io.File("/data/app").list()));
         Apps.lost(file);
+        if (Mate.on()) Mate.no(why);
         file = "/system/app/home.apk";
         Pm.get().install(file);
         return why;

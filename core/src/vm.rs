@@ -549,6 +549,7 @@ impl Vm {
     #[inline(always)]
     pub fn t(&self) -> &'static mut Thread { let t = unsafe { &mut *self.cur }; t.fresh = true; t }
     pub fn log(&mut self, prio: i32, tag: &str, msg: &str) {
+        if self.ext.fw.mate.logs { let (ms, tid) = (self.host.wall_ms(), if self.cur.is_null() { self.main_tid } else { self.t().id }); self.ext.fw.mate.log(ms, tid, prio, tag, msg); }
         if self.ext.adb.is_some() { let (ms, tid) = (self.host.wall_ms(), if self.cur.is_null() || self.t().id == self.main_tid { crate::a64::child::first() } else { self.t().id }); self.ext.adb.as_mut().unwrap().log.add(ms, tid, prio, tag, msg); }
         self.host.log(prio, tag, msg)
     }

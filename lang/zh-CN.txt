@@ -86,8 +86,11 @@ The storage may be full.
 Apps
 应用
 
-RAM of the whole system, limit {0} MB
-系统内存用量，上限 {0} MB
+RAM of the whole system
+系统内存用量
+
+RAM of the whole system, {0} {0|app|apps} open
+系统内存用量，已打开 {0} 个应用
 
 Clear data
 清除数据
@@ -1203,3 +1206,9 @@ Press the key that is to be another one.
 
 Space
 空格
+
+Too many apps are open. Close one of them first.
+打开的应用太多。请先关闭一个。
+
+Apps that are open keep what they have. This is for those that you open from now on.
+已打开的应用保持不变。此设置对之后打开的应用生效。

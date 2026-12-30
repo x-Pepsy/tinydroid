@@ -111,6 +111,8 @@ pub struct Watch {
     cookie: Cell<u32>,
     /// what is done now is done by the shell, and maybe in the name of an app (`run-as`)
     pub shell: Cell<bool>,
+    /// other apps that run at the same time (fw/mate.rs): what they keep is closed to this one
+    pub near: RefCell<Vec<String>>,
     pub user: RefCell<Option<String>>,
     /// the app that runs
     pub who: RefCell<String>,
@@ -127,8 +129,11 @@ impl Watch {
     /// Is this path closed to whoever asks? The app that runs is alone in its process and has what a phone would let it have. The shell is the user of that name:
     /// what apps keep, and what the system keeps, belongs to others. `list`: what is in this folder; `write`: something is to change
     pub fn barred(&self, p: &str, list: bool, write: bool) -> bool {
-        if !self.shell.get() || !p.contains("data") { return false; }
+        let near = self.near.borrow();
+        if !self.shell.get() && near.is_empty() || !p.contains("data") { return false; }
         let p = canon(p);
+        // (the home screen shows how much each app has stored)
+        if !self.shell.get() { return *self.who.borrow() != "id.tinydroid.home" && ["/data/data", "/data/user_de/0", "/storage/emulated/0/Android/data"].iter().any(|d| near.iter().any(|n| within(&p, &format!("{d}/{n}")))); }
         if !within(&p, "/data") { return false; }
         let user = self.user.borrow();
         if let Some(a) = &*user { if within(&p, &format!("/data/data/{a}")) || within(&p, &format!("/data/user_de/0/{a}")) { return false; } }
@@ -140,7 +145,7 @@ impl Watch {
     }
 }
 impl Default for Watch {
-    fn default() -> Watch { Watch { ears: Default::default(), on: Cell::new(false), rang: Cell::new(false), cookie: Cell::new(0), shell: Cell::new(false), user: Default::default(), who: Default::default(), eager: Cell::new(false), ring: Cell::new(u64::MAX), seen: RefCell::new(Seen { list: vec![], at: BTreeMap::new(), saved: 0, wrote: 0, signed: false, lost: true }), held: Default::default(), now: Cell::new(0), due: Cell::new(u64::MAX) } }
+    fn default() -> Watch { Watch { ears: Default::default(), on: Cell::new(false), rang: Cell::new(false), cookie: Cell::new(0), shell: Cell::new(false), near: Default::default(), user: Default::default(), who: Default::default(), eager: Cell::new(false), ring: Cell::new(u64::MAX), seen: RefCell::new(Seen { list: vec![], at: BTreeMap::new(), saved: 0, wrote: 0, signed: false, lost: true }), held: Default::default(), now: Cell::new(0), due: Cell::new(u64::MAX) } }
 }
 const SHARED: &str = "/storage/emulated/0/";
 /// Does the media store want to know of it? What lies in the folders of single apps is nobody else's business.
@@ -405,7 +410,10 @@ mod tests {
     fn what_a_shell_sees() {
         let w = Watch::default();
         // the app that runs is not asked
-        assert!(!w.barred("/data/system/prefs", false, true));
+        assert!(!w.barred("/data/system/prefs", false, true) && !w.barred("/data/data/a.c/x", false, false));
+        // two apps at a time
+        *w.near.borrow_mut() = vec!["x.y".into(), "a.c".into()];
+        assert!(w.barred("/data/user/0/a.c/x", false, false) && w.barred("/data/data/a.c", true, false) && w.barred("/sdcard/Android/data/a.c/x", false, true) && !w.barred("/data/data/a.cd/x", false, true) && !w.barred("/sdcard/DCIM", true, true));
         w.shell.set(true);
         let look = |p: &str| !w.barred(p, false, false);
         for p in ["/system/etc/fonts.xml", "/sdcard/a", "/data", "/data/data", "/data/local/tmp", "/data/local/tmp/a", "/data/app/x.apk", "/database"] { assert!(look(p), "{p}"); }

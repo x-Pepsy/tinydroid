@@ -133,6 +133,8 @@ pub fn child() -> bool {
 // ---- a second start, and the window that is there ----
 /// Who is there? Answers with its version.
 pub const WELL: u32 = 0x8002;
+/// Show yourself: the home screen was closed while apps are open. 0: it is not that.
+pub const SHOW: u32 = 0x8003;
 /// As a number: 1.2.3 is 1_001_002_003
 pub fn version() -> usize { env!("CARGO_PKG_VERSION").split('.').fold(1, |a, x| a * 1000 + x.parse::<usize>().unwrap_or(0) % 1000) }
 /// What WM_COPYDATA brings: the folder of the device and an address for one of its apps, or files to open, a line for each
@@ -207,6 +209,7 @@ pub fn meet(mut have: bool, files: &[String]) -> Option<i32> {
                 if tell(FILES, &files.join("\n")) { return Some(0); }
                 if late >= 10 { front(w); say(&[tr!("The Tinydroid that is open can't take files right now. Try again later.")]); return Some(TAKEN); }
             },
+            Some((w, _, false)) if unsafe { let mut v = 0; SendMessageTimeoutW(w, SHOW, 0, 0, 2, 1000, &mut v) != 0 && v == 1 } => {}
             // it starts just now, which takes long where a scanner for viruses reads all of it first
             Some(_) if late < 90 => {}
             None if late < 5 => {}

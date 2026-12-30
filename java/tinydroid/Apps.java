@@ -37,7 +37,7 @@ public final class Apps {
     }
     static final File DIR = new File("/data/system/apps");
     /** Counts what comes and goes, for a home screen that is there meanwhile */
-    public static int turn;
+    public static volatile int turn;
     /** Apps that come with the system were looked into when the image was made. */
     static final File BUILTIN = new File("/system/etc/apps");
     static File known(String file, String ext) { File f = new File(DIR, key(file) + ext); return f.exists() || !file.startsWith("/system/") ? f : new File(BUILTIN, key(file) + ext); }
@@ -51,7 +51,7 @@ public final class Apps {
     static void write(File f, byte[] b) {
         f.getParentFile().mkdirs();
         // somebody may read it meanwhile, or this process may end: it is there completely, or as it was. (Windows does not replace a file that somebody has open)
-        File n = new File(f.getPath() + "." + android.os.Process.myTid() + "~");
+        File n = new File(f.getPath() + "." + Mate.slot() + "." + android.os.Process.myTid() + "~");
         try { try (FileOutputStream o = new FileOutputStream(n)) { o.write(b); } if (!n.renameTo(f)) try (FileOutputStream o = new FileOutputStream(f)) { o.write(b); } } catch (IOException e) { android.util.Log.w("tinydroid", "write " + f, e); } finally { n.delete(); }
     }
     /** APK files and folders of those that belong together, whether anything is known about them or not. */
@@ -132,6 +132,8 @@ public final class Apps {
     static boolean other(String file, App a) { byte[][] s = Sys.certs(Bundles.base(file)), t = Sys.certs(Bundles.base(a.file)); return a.system || s != null && t != null && t.length > 1 && !Adb.same(s, t); }
     /** An APK or a folder of them (`Bundles.order`) that was checked gets its place among the apps, that of an older version if there is one. `from`: the app that brought it */
     static App place(File apk, String pkg, String from) {
+        // (nobody replaces files that somebody runs)
+        Mate.end(pkg);
         App old = find(pkg);
         boolean parts = apk.isDirectory();
         File to = new File(Bundles.IN, parts ? pkg : pkg + ".apk");
@@ -146,6 +148,7 @@ public final class Apps {
         if (from != null) write(new File(DIR, key(a.file) + ".from"), from.getBytes());
         turn++;
         Pm.get().changed(pkg);
+        Mate.app(old != null ? Intent.ACTION_PACKAGE_REPLACED : Intent.ACTION_PACKAGE_ADDED, pkg, old != null);
         Am.get().news(Intent.ACTION_PACKAGE_ADDED, pkg, old != null);
         if (old != null) Am.get().news(Intent.ACTION_PACKAGE_REPLACED, pkg, true);
         return a;
@@ -165,6 +168,7 @@ public final class Apps {
         String why = Bundles.fits(file) ? null : tr("This app only has code for other processors, not for arm64-v8a.");
         for (App a : list()) if (why == null && a.pkg.equals(pkg) && !a.file.equals(file)) {
             if (other(file, a)) { why = tr("Its signature doesn't match the {0} that is already installed.", a.label); break; }
+            Mate.end(pkg);
             rm(state(pkg)); rm(new File("/data/app-lib/" + pkg)); forget(a);
             rm(new File(a.file));
         }
@@ -249,7 +253,7 @@ public final class Apps {
         File[] l = f.listFiles(); if (l != null) for (File x : l) rm(x); f.delete(); }
     /** Forget everything an app has stored, and what it has been allowed. */
     public static void clear(App a) { clear(a.pkg); }
-    static void clear(String pkg) { for (File f : new File[] { new File("/data/user/0", pkg), new File("/data/user_de/0", pkg), state(pkg), new File(Pm.GRANTS, pkg), new File(Store.ROOT, "Android/data/" + pkg) }) rm(f); }
+    static void clear(String pkg) { Mate.end(pkg); for (File f : new File[] { new File("/data/user/0", pkg), new File("/data/user_de/0", pkg), state(pkg), new File(Pm.GRANTS, pkg), new File(Store.ROOT, "Android/data/" + pkg) }) rm(f); }
     /** What is known about a file is not true any more. */
     static void forget(App a) { lost(a.file); }
     /** What is known about an app that is not there any more, or not as it was */
@@ -265,6 +269,7 @@ public final class Apps {
         turn++;
         Sys.host("removed " + a.file);
         Pm.get().changed(a.pkg);
+        Mate.app(Intent.ACTION_PACKAGE_REMOVED, a.pkg, false);
         Am.get().news(Intent.ACTION_PACKAGE_REMOVED, a.pkg, false);
         Am.get().news(Intent.ACTION_PACKAGE_FULLY_REMOVED, a.pkg, false);
     }

@@ -33,20 +33,31 @@ public abstract class Loud extends IAudioService.Stub {
         return WITH[stream];
     }
     private synchronized void put(int stream, int step, int flags) {
-        int k = kind(stream), old = Math.max(0, now()[k]);
-        step = Math.max(-MOST[k], Math.min(MOST[k], step));
+        int k = kind(stream), to = Math.max(-MOST[k], Math.min(MOST[k], step));
+        Mate.alone(() -> set(k, to));
+        if ((flags & AudioManager.FLAG_SHOW_UI) != 0) Sys.host("toast 1200 " + tr("Volume {0}%", Math.max(0, to) * 100 / MOST[k]));
+    }
+    private void set(int k, int step) {
+        // (another app may have set another kind)
+        if (Mate.on()) now = null;
+        int old = Math.max(0, now()[k]);
         if (now[k] != step) {
             now[k] = step;
             StringBuilder s = new StringBuilder();
             // the mixer finds every kind of sound under its own number
             for (int i = 0; i < now.length; i++) { int n = now[WITH[i]], m = MOST[WITH[i]]; s.append(i == 0 ? "" : " ").append(WITH[i] == i ? n : n * MOST[i] / m); }
             Apps.write(FILE, s.toString().getBytes());
-            Sys.loud();
-            Am am = Am.get();
-            if (am.app != null) am.tell(new Intent("android.media.VOLUME_CHANGED_ACTION").putExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", k).putExtra("android.media.EXTRA_VOLUME_STREAM_TYPE_ALIAS", k).putExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", Math.max(0, step)).putExtra("android.media.EXTRA_PREV_VOLUME_STREAM_VALUE", old));
+            Mate.loud(k, step, old);
+            told(k, step, old);
         }
-        if ((flags & AudioManager.FLAG_SHOW_UI) != 0) Sys.host("toast 1200 " + tr("Volume {0}%", Math.max(0, step) * 100 / MOST[k]));
     }
+    private void told(int k, int step, int old) {
+        Sys.loud();
+        Am am = Am.get();
+        if (am.app != null) am.tell(new Intent("android.media.VOLUME_CHANGED_ACTION").putExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", k).putExtra("android.media.EXTRA_VOLUME_STREAM_TYPE_ALIAS", k).putExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", Math.max(0, step)).putExtra("android.media.EXTRA_PREV_VOLUME_STREAM_VALUE", old));
+    }
+    /** Another app has set it, and written it down. */
+    synchronized void heard(int k, int step, int old) { now = null; told(k, step, old); }
     private int least(int k) { return k == AudioManager.STREAM_VOICE_CALL || k == AudioManager.STREAM_ALARM || k == AudioManager.STREAM_ACCESSIBILITY ? 1 : 0; }
 
     public int getStreamMaxVolume(int s) { return MOST[kind(s)]; }
@@ -90,30 +101,54 @@ public abstract class Loud extends IAudioService.Stub {
     public void setMicrophoneMute(boolean on, String pkg, int user) { deaf = on; }
     public int trackPlayer(PlayerBase.PlayerIdCard c) { return player++; }
 
-    // ---- who has the word: the last one who has asked, and the one before when it is done ----
-    private static class Word { String id; IAudioFocusDispatcher d; int gain, lost; AudioAttributes a; }
+    // ---- who has the word: the last one who has asked, and the one before when it is done. All apps that are open are in one list, which each of them has ----
+    private static class Word { String id; IAudioFocusDispatcher d; int gain, lost, slot; long at; }
     private final ArrayList<Word> words = new ArrayList<>();
     private static void say(Word w, int what) { w.lost = what; if (w.d != null) try { w.d.dispatchAudioFocusChange(what, w.id); } catch (RemoteException e) { } }
-    private Word drop(String id) { for (int i = 0; i < words.size(); i++) if (words.get(i).id.equals(id)) return words.remove(i); return null; }
-    public synchronized int requestAudioFocus(AudioAttributes a, int gain, IBinder b, IAudioFocusDispatcher d, String id, String pkg, int f, IAudioPolicyCallback cb, int sdk) {
-        if (id == null) return AudioManager.AUDIOFOCUS_REQUEST_FAILED;
-        drop(id);
-        Word n = new Word();
-        n.id = id; n.d = d; n.gain = gain; n.a = a;
-        int loss = gain == AudioManager.AUDIOFOCUS_GAIN ? AudioManager.AUDIOFOCUS_LOSS : gain == AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK ? AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK : AudioManager.AUDIOFOCUS_LOSS_TRANSIENT;
+    private Word drop(int slot, String id) { for (int i = 0; i < words.size(); i++) if (words.get(i).slot == slot && words.get(i).id.equals(id)) return words.remove(i); return null; }
+    private Word top() { return words.isEmpty() ? null : words.get(words.size() - 1); }
+    private void take(Word n, int loss) {
+        drop(n.slot, n.id);
         for (Word w : new ArrayList<>(words)) {
             // -1 is worse than -2, and -2 than -3
             if (w.lost == 0 || loss > w.lost) say(w, loss);
             if (loss == AudioManager.AUDIOFOCUS_LOSS) words.remove(w);
         }
         words.add(n);
+    }
+    /** The one who had it before `was` was done has it again. */
+    private void back(Word was) { Word t = top(); if (t != null && t != was && t.lost != 0) say(t, 0, t.gain); }
+    private static void say(Word w, int lost, int what) { w.lost = lost; if (w.d != null) try { w.d.dispatchAudioFocusChange(what, w.id); } catch (RemoteException e) { } }
+    private static Word word(int slot, String id, int gain, long at) { Word n = new Word(); n.slot = slot; n.id = id; n.gain = gain; n.at = at; return n; }
+    public synchronized int requestAudioFocus(AudioAttributes a, int gain, IBinder b, IAudioFocusDispatcher d, String id, String pkg, int f, IAudioPolicyCallback cb, int sdk) {
+        if (id == null) return AudioManager.AUDIOFOCUS_REQUEST_FAILED;
+        Word n = word(Mate.slot(), id, gain, System.currentTimeMillis());
+        n.d = d;
+        int loss = gain == AudioManager.AUDIOFOCUS_GAIN ? AudioManager.AUDIOFOCUS_LOSS : gain == AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK ? AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK : AudioManager.AUDIOFOCUS_LOSS_TRANSIENT;
+        take(n, loss);
+        Mate.asks(-1, id, gain, loss, n.at);
         return AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
     }
     public synchronized int abandonAudioFocus(IAudioFocusDispatcher d, String id, AudioAttributes a, String pkg) {
-        Word top = words.isEmpty() ? null : words.get(words.size() - 1), w = drop(id);
-        if (w != null && w == top && !words.isEmpty()) { Word t = words.get(words.size() - 1); if (t.lost != 0) { t.lost = 0; if (t.d != null) try { t.d.dispatchAudioFocusChange(t.gain, t.id); } catch (RemoteException e) { } } }
+        if (id == null) return AudioManager.AUDIOFOCUS_REQUEST_FAILED;
+        done(Mate.slot(), id);
+        Mate.done(id);
         return AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
     }
-    public synchronized void unregisterAudioFocusClient(String id) { drop(id); }
+    public synchronized void unregisterAudioFocusClient(String id) { if (drop(Mate.slot(), id) != null) Mate.done(id); }
+    /** Another app: somebody there has it now. `loss` 0: he has had it since `at`, and this app hears it only now */
+    synchronized void asked(int slot, String id, int gain, int loss, long at) {
+        Word n = word(slot, id, gain, at);
+        if (loss != 0) { take(n, loss); return; }
+        drop(slot, id);
+        int i = words.size();
+        while (i > 0 && words.get(i - 1).at > at) i--;
+        n.lost = i < words.size() ? AudioManager.AUDIOFOCUS_LOSS_TRANSIENT : 0;
+        words.add(i, n);
+    }
+    synchronized void done(int slot, String id) { Word top = top(), w = drop(slot, id); if (w != null && w == top) back(w); }
+    /** One that has just opened hears who of this one has asked. */
+    synchronized void hello(int slot) { for (Word w : words) if (w.slot == Mate.slot()) Mate.asks(slot, w.id, w.gain, 0, w.at); }
+    synchronized void gone(int slot) { Word top = top(); words.removeIf(w -> w.slot == slot); if (top != null && top.slot == slot) back(top); }
     public synchronized int getCurrentAudioFocus() { return words.isEmpty() ? AudioManager.AUDIOFOCUS_NONE : words.get(words.size() - 1).gain; }
 }

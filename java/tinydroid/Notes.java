@@ -82,8 +82,11 @@ public abstract class Notes extends INotificationManager.Stub {
     private static final ArrayList<StatusBarNotification> shown = new ArrayList<>();
     static List<StatusBarNotification> shown() { synchronized (shown) { return new ArrayList<>(shown); } }
     private static int find(int id, String tag) { for (int i = 0; i < shown.size(); i++) if (shown.get(i).getId() == id && Objects.equals(shown.get(i).getTag(), tag)) return i; return -1; }
-    private static void changed() { Sys.host("notes " + shown.size()); new Handler(Boot.looper).post(Shade::changed); }
-    static void gone(StatusBarNotification s) { synchronized (shown) { if (!shown.remove(s)) return; } changed(); }
+    /** With those of the other apps that are open */
+    static List<StatusBarNotification> all() { return Mate.notes(shown()); }
+    static void changed() { Mate.notes(); redraw(); }
+    static void redraw() { Sys.host("notes " + all().size()); new Handler(Boot.looper).post(Shade::changed); }
+    static void gone(StatusBarNotification s) { boolean own; synchronized (shown) { own = shown.remove(s); } if (own) changed(); else if (Mate.swept(s)) redraw(); }
     /** From the runtime: somebody has pulled at the status bar */
     static void open(String s) { Shade.open(); }
     /** `flags`: what the notification is besides, one of a service in the foreground */

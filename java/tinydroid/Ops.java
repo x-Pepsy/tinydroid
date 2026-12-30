@@ -69,10 +69,22 @@ public abstract class Ops extends IAppOpsService.Stub {
         int s = AppOpsManager.opToSwitch(op);
         synchronized (this) {
             int old = mode(op, p);
-            if (mode < 0) set().remove(p + " " + s); else set().put(p + " " + s, mode);
-            save();
+            // (another app may have changed something else)
+            Mate.alone(() -> { if (Mate.on()) set = null; if (mode < 0) set().remove(p + " " + s); else set().put(p + " " + s, mode); save(); });
+            Mate.wrote("appops");
             if (old == mode(op, p)) return;
         }
+        changed(s, p);
+    }
+    /** Another app that is open has changed something. */
+    void anew() {
+        TreeMap<String, Integer> was, now;
+        synchronized (this) { was = set(); set = null; now = set(); }
+        TreeSet<String> k = new TreeSet<>(was.keySet());
+        k.addAll(now.keySet());
+        for (String x : k) if (!Objects.equals(was.get(x), now.get(x))) changed(Integer.parseInt(x.substring(x.indexOf(' ') + 1)), x.substring(0, x.indexOf(' ')));
+    }
+    private void changed(int s, String p) {
         int uid = uid(p);
         for (int i = 0; i < AppOpsManager._NUM_OP; i++) if (AppOpsManager.opToSwitch(i) == s) { int o = i; tell(IAppOpsCallback.class, i, p, e -> ((IAppOpsCallback) e).opChanged(o, uid, p)); }
     }

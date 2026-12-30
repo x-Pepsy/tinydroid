@@ -43,6 +43,7 @@ The [rule about automation](usage.md#what-tinydroid-does-not-do-and-why) holds f
 | `tests/keys.sh target/quick/tinydroid image` | keys that stand for fingers and for other keys, also those of the pages in a browser, and on GitHub of the Windows program under Wine |
 | `tests/window.sh target/quick/tinydroid image` | the window on Linux, on a display that nobody sees: mouse, keyboard, full screen, another app, closing it, and how much memory it takes (needs `xvfb openbox xdotool x11-utils x11-apps`) |
 | `tests/resize.sh target/quick/tinydroid image` | the device takes the size of its window, also with apps that want to lie or stand, or the shape that somebody has chosen |
+| `python tests/mate.py tinydroid.exe image equalizer.apk player.apk` | a window for each app on Windows: clicks on the home screen open an equalizer and a player beside each other, the one changes what one hears of the other, what neither may do to the other, and which of them ends when a window is closed or an app falls; `tests/apk.sh` builds the two apps from `tests/mate/equalizer` and `tests/mate/player` |
 | `tests/tv.sh target/quick/tinydroid image` | a device that was started as a television, as an app with a page for it sees it |
 | `tests/restart.sh target/quick/tinydroid image` | an app that ends its process and starts itself again |
 | `P=quick tests/kill.sh 5` | what is on the disk after the process was killed |

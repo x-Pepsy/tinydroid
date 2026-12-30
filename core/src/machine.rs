@@ -340,6 +340,7 @@ impl Machine {
             /* what an installer writes goes straight into the file */ ("fw.revocable_fd", "true"), ("persist.sys.timezone", &zone), ("persist.sys.locale", locale), ("tinydroid.locales", &locales), ("tinydroid.hours", match c.hours { Some(true) => "24", Some(false) => "12", None => "" }), ("ro.product.locale", locale), ("sys.boot_completed", "1"), ("dev.bootcomplete", "1"), ("init.svc.bootanim", "stopped"), ("debug.force_rtl", "false"), ("persist.debug.new_insets", "2"), ("persist.sys.strictmode.disable", "true"), ("debug.hwui.render_dirty_regions", "true"),
         ] { crate::fw::os::set_prop(&mut vm, k, v); }
         crate::fw::os::tell_ram(&mut vm, c.ram_mb);
+        vm.ext.fw.mate.budget = c.budget_mb as u32;
         for (k, v) in [("tinydroid.ram", c.ram_mb.to_string()), ("ro.sf.lcd_density", c.dpi.to_string()), ("qemu.sf.lcd_density", c.dpi.to_string())] { crate::fw::os::set_prop(&mut vm, k, &v); }
         if let Some(mcc) = MCC.split(' ').find(|m| m[..2] == c.sim).map(|m| &m[2..]) {
             // a card of no operator in particular: apps look at the country to tell where they are

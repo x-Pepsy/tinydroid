@@ -19,6 +19,10 @@ pub fn keep(data: &str, name: &str, put: Option<&[u8]>) -> Option<Vec<u8>> {
         return if open { Some(b) } else { crate::os::unseal(&b) };
     };
     if b.is_empty() { let _ = std::fs::remove_file(&p); return Some(vec![]); }
+    // (each process under a name of its own: the last one stays)
+    #[cfg(windows)]
+    let t = format!("{p}.new{}", crate::os::mate::slot());
+    #[cfg(not(windows))]
     let t = format!("{p}.new");
     let sealed;
     let b = if open { b } else { sealed = crate::os::seal(b)?; &sealed[..] };

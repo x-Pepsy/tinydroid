@@ -85,6 +85,8 @@ public abstract class Am extends IActivityManager.Stub {
     public void unregisterReceiver(IIntentReceiver r) { synchronized (recs) { for (int i = recs.size() - 1; i >= 0; i--) if (recs.get(i).r.asBinder() == r.asBinder()) recs.remove(i); } }
     public int broadcastIntentWithFeature(IApplicationThread c, String feat, Intent i, String type, IIntentReceiver done, int code, String data, Bundle ex, String[] perms, int op, Bundle opts, boolean serialized, boolean sticky, int user) {
         i = new Intent(i);
+        // (news from the system come to each app by themselves)
+        if (c != null) Mate.news(i, type, perms);
         ArrayList<Rec> here = new ArrayList<>();
         boolean mine = i.getPackage() == null || i.getPackage().equals(Pm.get().app.packageName);
         if (i.getComponent() == null && mine) synchronized (recs) { for (Rec k : recs) if (Pm.match(k.f, i, type) >= 0 && (c == null || holds(k.perm))) here.add(k); }
@@ -114,6 +116,24 @@ public abstract class Am extends IActivityManager.Stub {
             if (done != null) app.scheduleRegisteredReceiver(done, i, code, data, ex, false, false, 0, PROC_TOP);
         } catch (RemoteException e) { Log.w("tinydroid", "broadcast", e); }
         return 0;
+    }
+    /** Another app has sent this (Mate). Of what this one has for others, all of it runs: a phone wakes nothing for news to everybody, but an app that is in front or has a service that its
+     *  user sees hears them with what stands in its manifest, too. */
+    void far(Intent i, String type, String[] perms, String from) {
+        PackageParser.Package sys = Pm.get().pkg("android");
+        if (app == null || i.getAction() != null && sys != null && sys.protectedBroadcasts != null && sys.protectedBroadcasts.contains(i.getAction())) { Log.w("BroadcastQueue", "Permission Denial: not allowed to send broadcast " + i.getAction() + " from " + from); return; }
+        String to = i.getComponent() != null ? i.getComponent().getPackageName() : i.getPackage();
+        if (to != null && !to.equals(Pm.get().app.packageName)) return;
+        if (perms != null) for (String p : perms) if (!holds(p)) return;
+        try {
+            if (i.getComponent() == null) { ArrayList<Rec> here = new ArrayList<>(); synchronized (recs) { for (Rec k : recs) if (Pm.match(k.f, i, type) >= 0 && (k.perm == null || Pm.get().perm(k.perm, from) == 0)) here.add(k); } for (Rec k : here) app.scheduleRegisteredReceiver(k.r, new Intent(i), 0, null, null, false, false, 0, PROC_TOP); }
+            if ((i.getFlags() & Intent.FLAG_RECEIVER_REGISTERED_ONLY) == 0) for (ResolveInfo r : Pm.get().receivers(i, type, 0)) {
+                String p = r.activityInfo.permission;
+                if (!r.activityInfo.exported || p != null && Pm.get().perm(p, from) != 0) { Log.w("BroadcastQueue", "Permission Denial: broadcasting " + i + " from " + from + " due to receiver " + r.activityInfo.name + (p == null ? ", which is not exported" : " requires " + p)); continue; }
+                if (i.getComponent() == null && !Pm.main(r.activityInfo.processName)) continue;
+                give(r, i, 0, null, null, false);
+            }
+        } catch (RemoteException e) { Log.w("tinydroid", "broadcast", e); }
     }
     private static boolean holds(String perm) { return perm == null || Pm.get().perm(perm, Pm.get().app.packageName) == 0; }
     private static boolean related(String[] perms) {
@@ -226,9 +246,13 @@ public abstract class Am extends IActivityManager.Stub {
             }
         } catch (RemoteException e) { return null; }
     }
+    /** Has it a service that its user sees? Then it goes on without a page, too (Atm.over). */
+    boolean serves() { synchronized (svcs) { for (Svc s : svcs.values()) if (s.note != 0) return true; return false; } }
+    /** That may have changed. */
+    private void serving() { if (Mate.on()) new Handler(Boot.looper).post(() -> Atm.get().served()); }
     private void drop(Svc s, List<Say> l) {
         if (s.needed() || svcs.remove(s.n) == null) return;
-        if (s.note != 0) Notes.remove(null, s.note, true);
+        if (s.note != 0) { Notes.remove(null, s.note, true); serving(); }
         for (Bind b : s.binds) for (Conn k : b.conns) l.add(new Say(k.c, s.n, null, true));
         Say x = new Say(null, s.n, null, true); x.stop = s; l.add(x);
     }
@@ -248,6 +272,7 @@ public abstract class Am extends IActivityManager.Stub {
             } else s.kind = 0;
             s.note = id;
         }
+        serving();
         if (was != 0 && was != id) { if (id != 0 || (flags & android.app.Service.STOP_FOREGROUND_REMOVE) != 0) Notes.remove(null, was, true); else Notes.release(was); }
         if (id != 0) Notes.put(n.getPackageName(), n.getPackageName(), null, id, x, Notification.FLAG_FOREGROUND_SERVICE);
     }
@@ -320,6 +345,7 @@ public abstract class Am extends IActivityManager.Stub {
                 if (s.conns() > 0) idle.put(s.n, s);
             }
         }
+        serving();
         new Handler(Boot.looper).postDelayed(() -> { synchronized (svcs) { for (Svc s : new ArrayList<>(idle.values())) if (s.needed()) try { svc(s.info); } catch (RemoteException e) { } } }, talked ? 1000 : 0);
     }
     /** The service wants to hear when somebody binds to it again; maybe somebody has done so meanwhile. */
@@ -382,10 +408,10 @@ public abstract class Am extends IActivityManager.Stub {
     } }
     public IIntentSender getIntentSender(int type, String pkg, IBinder token, String who, int code, Intent[] is, String[] types, int flags, Bundle opts, int user) { return getIntentSenderWithFeature(type, pkg, null, token, who, code, is, types, flags, opts, user); }
     public void cancelIntentSender(IIntentSender s) { synchronized (pend) { ((Pending) s).dead = true; pend.remove(s); } }
-    public int sendIntentSender(IIntentSender s, IBinder wl, int code, Intent i, String type, IIntentReceiver done, String perm, Bundle opts) { int r = ((Pending) s).fire(code, i, null, 0, null, 0, 0, opts); if (done != null) try { done.performReceive(((Pending) s).is[0], code, null, null, false, false, 0); } catch (RemoteException e) { } return r; }
-    public String getPackageForIntentSender(IIntentSender s) { return ((Pending) s).pkg; }
+    public int sendIntentSender(IIntentSender s, IBinder wl, int code, Intent i, String type, IIntentReceiver done, String perm, Bundle opts) { if (s instanceof Mate.Far) return ((Mate.Far) s).fire(code, i); int r = ((Pending) s).fire(code, i, null, 0, null, 0, 0, opts); if (done != null) try { done.performReceive(((Pending) s).is[0], code, null, null, false, false, 0); } catch (RemoteException e) { } return r; }
+    public String getPackageForIntentSender(IIntentSender s) { return s instanceof Mate.Far ? ((Mate.Far) s).pkg() : ((Pending) s).pkg; }
     public int getUidForIntentSender(IIntentSender s) { return Pm.UID; }
-    public boolean isIntentSenderAnActivity(IIntentSender s) { return ((Pending) s).type == 2; }
+    public boolean isIntentSenderAnActivity(IIntentSender s) { return (s instanceof Mate.Far ? ((Mate.Far) s).type : ((Pending) s).type) == 2; }
 
     // ---- questions about the system ----
     public Configuration getConfiguration() { return new Configuration(Boot.config()); }
@@ -441,5 +467,5 @@ public abstract class Am extends IActivityManager.Stub {
     public boolean finishActivity(IBinder t, int code, Intent data, int task) { return Atm.get().finishActivity(t, code, data, task); }
     public void setRequestedOrientation(IBinder t, int o) { }
     public int getTaskForActivity(IBinder t, boolean root) { return 1; }
-    public boolean moveActivityTaskToBack(IBinder t, boolean n) { Sys.host("home"); return true; }
+    public boolean moveActivityTaskToBack(IBinder t, boolean n) { return Atm.get().moveActivityTaskToBack(t, n); }
 }

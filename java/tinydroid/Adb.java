@@ -19,7 +19,8 @@ final class Adb {
     static void run(String s) {
         String[] p = s.split("\u0001", -1);
         Adb x = new Adb();
-        x.id = Integer.parseInt(p[0]);
+        // (one that comes from the home screen has the highest bit)
+        x.id = Integer.parseUnsignedInt(p[0]);
         int r;
         try { r = x.go(Arrays.copyOfRange(p, 1, p.length)); }
         catch (IllegalArgumentException | java.net.URISyntaxException t) { x.e.append("\nError: ").append(t.getMessage()).append('\n'); r = 255; }
@@ -219,7 +220,7 @@ final class Adb {
             case "force-stop": case "kill": case "crash": case "stop-app": {
                 String p = a[a.length - 1];
                 if (a.length < 3) return fail("Error: Argument expected after \"" + c + "\"");
-                if (!c.equals("kill")) Apps.rm(Apps.state(p));
+                if (!c.equals("kill")) { Mate.end(p); Apps.rm(Apps.state(p)); }
                 if (p.equals(cur) && !Pm.get().home() && !c.equals("kill")) Sys.host("home");
                 return 0;
             }
@@ -269,6 +270,7 @@ final class Adb {
             throw new SecurityException(x);
         }
         Probe.SAID.delete();
+        Mate.end(on.pkg);
         Sys.host("open " + on.file + " " + i.setComponent(c).toUri(Intent.URI_INTENT_SCHEME));
         return 0;
     }
@@ -279,6 +281,8 @@ final class Adb {
         o.append("INSTRUMENTATION_STATUS: Error=").append(why).append("\nINSTRUMENTATION_STATUS: id=ActivityManagerService\nINSTRUMENTATION_STATUS_CODE: -1\n");
         if (form.equals("-r")) o.append("onError: commandError=true message=").append(end).append('\n');
     }
+    /** The home screen shows what there is now, and an app whose code was replaced ends. */
+    private static void fresh(boolean front) { if (front && !Pm.get().home() || Pm.get().home() && !Mate.on()) Sys.host("home"); }
     /** Does an app have this activity? Its manifest knows. */
     private static boolean has(Apps.App p, String cls) {
         if (p.main.equals(cls)) return true;
@@ -301,6 +305,7 @@ final class Adb {
             if (r == null && !i.hasCategory(Intent.CATEGORY_HOME) && !Intent.ACTION_VIEW.equals(i.getAction())) return fail("Error: Activity not started, unable to resolve " + i);
         } else if (to == null) return fail("Error: Activity not started, unable to resolve " + i);
         if (stop && p != null) {
+            Mate.end(p);
             Apps.rm(Apps.state(p));
             // the app in front starts afresh, without a word to the old one
             if (p.equals(cur) && !pm.home()) { Sys.host("open " + Boot.file + " " + i.toUri(Intent.URI_INTENT_SCHEME)); return 0; }
@@ -308,11 +313,11 @@ final class Adb {
         // somebody has just gone home
         if (to != null && (n != null || !to.main.isEmpty()) && Atm.get().rather("open " + to.file + " " + (n != null ? i : new Intent(i).setClassName(to.pkg, to.main)).toUri(Intent.URI_INTENT_SCHEME))) { return 0; }
         final long t = SystemClock.uptimeMillis();
-        int r = Atm.get().start(i, i.getType(), null, -1);
+        int handed = Atm.get().handed, r = Atm.get().start(i, i.getType(), null, -1);
         if (r == 3) e.append("Warning: Activity not started, intent has been delivered to currently running top-most instance.\n");
         if (r < 0) return fail("Error: Activity not started, unable to resolve " + i);
         // (in another process it says "Status:" there: droid.rs)
-        if (wait && !Atm.get().going()) shown(r == 3 ? "HOT" : "WARM", System.currentTimeMillis() - (SystemClock.uptimeMillis() - t));
+        if (wait && !Atm.get().going() && handed == Atm.get().handed) shown(r == 3 ? "HOT" : "WARM", System.currentTimeMillis() - (SystemClock.uptimeMillis() - t));
         return 0;
     }
     /** What `am start -W` says once the app is on the screen; `since`: when it was started, in ms since 1970 */
@@ -368,7 +373,7 @@ final class Adb {
                 boolean front = x.pkg.equals(Pm.get().app.packageName);
                 if (f.contains("-k")) { Apps.rm(new File("/data/app-lib/" + x.pkg)); Apps.forget(x); Apps.rm(new File(x.file)); } else Apps.remove(x);
                 o.append("Success\n");
-                if (front || Pm.get().home()) Sys.host("home");
+                fresh(front);
                 return 0;
             }
             case "clear": {
@@ -462,7 +467,7 @@ final class Adb {
                     // the name of a store that has nothing to do with it is not written down. (All in one line: a tool may take a second one that comes later for a failure)
                     o.append("Success").append(f.contains("-i") ? " (-i was left out: only an app that installs another one counts as its installer)" : "").append('\n');
                     // the home screen shows what there is now; an app whose code was replaced ends
-                    if (front || Pm.get().home()) Sys.host("home");
+                    fresh(front);
                     return 0;
                 }
             }

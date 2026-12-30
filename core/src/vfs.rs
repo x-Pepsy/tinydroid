@@ -78,6 +78,8 @@ pub trait Fs {
     fn way(&self, _p: &str, _last: bool) -> Result<Option<String>, i32> { Ok(None) }
     /// Another process may have made links.
     fn links(&mut self) {}
+    /// A lock on this file for one process of the device, whoever in it wants it (`on`), or no more. It takes so many ms at most until somebody else has let go of it. False: he has not
+    fn claim(&mut self, _p: &str, _on: bool, _ms: u64) -> bool { true }
     fn map(&mut self, h: u32, off: u64, len: usize, write: bool, shared: bool) -> Result<*mut u8, i32>;
     fn unmap(&mut self, p: *mut u8, len: usize);
     // the memory calls of native code; addresses are real
@@ -299,6 +301,7 @@ impl Fs for Named {
     fn look(&mut self, on: bool) { self.fs.look(on) }
     fn back(&mut self, most: u64) -> bool { self.fs.back(most) }
     fn sync(&mut self) { self.note(); self.fs.sync() }
+    fn claim(&mut self, p: &str, on: bool, ms: u64) -> bool { self.fs.claim(p, on, ms) }
     fn fsync(&mut self, h: u32) { self.fs.fsync(h) }
     fn turn(&mut self, now: u64) { if self.watch.due(now) { self.note(); } self.fs.turn(now) }
     fn soon(&self) -> u64 { self.fs.soon() }

@@ -54,6 +54,7 @@ final class Keymap {
         StringBuilder b = new StringBuilder(on ? "" : "off\n");
         for (Entry e : all) b.append(e).append('\n');
         if (all.isEmpty()) new File(DIR, pkg).delete(); else Apps.write(new File(DIR, pkg), b.toString().getBytes());
+        Mate.wrote("keys/" + pkg);
     }
     static void delete(String pkg) { new File(DIR, pkg).delete(); }
     /** The apps that have one (a name with ~ is a file that was not finished) */

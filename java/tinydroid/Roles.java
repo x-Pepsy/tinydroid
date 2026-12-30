@@ -31,10 +31,12 @@ public abstract class Roles extends IRoleManager.Stub {
     }
     static void give(String role, String pkg) {
         synchronized (FILE) {
-            ArrayList<String> l = all();
-            l.removeIf(s -> s.startsWith(role + "="));
-            if (pkg != null) l.add(role + "=" + pkg);
-            Apps.write(FILE, String.join("\n", l).getBytes());
+            Mate.alone(() -> {
+                ArrayList<String> l = all();
+                l.removeIf(s -> s.startsWith(role + "="));
+                if (pkg != null) l.add(role + "=" + pkg);
+                Apps.write(FILE, String.join("\n", l).getBytes());
+            });
         }
         // the app could do nothing with it otherwise
         if (pkg != null && pkg.equals(Pm.get().app.packageName)) for (Ask.Group g : Ask.GROUPS) if (!g.name.equals("CALENDAR")) g.allow();

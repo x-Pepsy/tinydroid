@@ -184,7 +184,7 @@ The port is open to this computer only, and it does not ask for a key. If an adb
 
 ### What is different from a phone
 
-- One app is alive at a time, and every app gets a new process. `adb` stays connected over that. A plain `adb logcat` goes on with the next app, and so do the ports of `forward` and `reverse`. An open shell ends, and so does `logcat | grep` inside the device: filter on the computer instead.
+- Every app gets a new process. On Linux one app is alive at a time. `adb` stays connected over that. A plain `adb logcat` goes on with the next app, and so do the ports of `forward` and `reverse`. An open shell ends, and so does `logcat | grep` inside the device: filter on the computer instead. With the window on Windows each app has a window of its own, several are alive at the same time, and shells go on. `input`, `screencap`, `uiautomator` and `dumpsys` are about the app that was opened or used last, and the log has the lines of all of them.
 - The log begins anew with each app. `logcat -d` shows the lines of the app that is in front now.
 - `pidof` and `ps` give every app the same number, 4321.
 - The device announces one processor, `arm64-v8a`.
@@ -197,7 +197,7 @@ The port is open to this computer only, and it does not ask for a key. If an adb
 - `adb root`, `adb remount` and `adb tcpip`. There is no root, the system is read-only, and nobody but this computer can connect.
 - `input`, `uiautomator` and `monkey` with more than one event in a released app. They end with an error that says so.
 - `screenrecord`, `bugreport`, `pm disable` and `pm hide`.
-- A test that drives other apps from an app of its own, because one app is alive at a time.
+- A test that drives other apps from an app of its own.
 
 ## Network addresses
 

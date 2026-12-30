@@ -9,6 +9,7 @@
 pub mod cmds;
 pub mod droid;
 pub mod exec;
+pub mod far;
 pub mod kin;
 pub mod log;
 pub mod sh;

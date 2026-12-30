@@ -184,6 +184,8 @@ public abstract class Atm extends IActivityTaskManager.Stub {
     private boolean away;
     /** Let the app save itself, then hand the screen to somebody else. */
     void leave(String cmd) {
+        // another app has a window of its own, and this one stays as it is
+        if (Mate.on() && cmd.startsWith("open ") && !cmd.equals("open " + Boot.file) && !cmd.startsWith("open " + Boot.file + " ")) { handed++; Sys.host(cmd); return; }
         if (leaving != null) return;
         // tests go on when nothing is on the screen, or the home screen would be
         if (Probe.now != null) { if (!away && top() != null) { away = true; if (pausing == null) next(); } return; }
@@ -214,6 +216,38 @@ public abstract class Atm extends IActivityTaskManager.Stub {
         Jobs.save();
         Sync.leave();
         Sys.host(c);
+    }
+    // ---- with a window for each app (Mate) ----
+    /** Counts what was started in other ones */
+    volatile int handed;
+    private static boolean windows() { return Mate.on() && Probe.now == null; }
+    /** Somebody wants to see the home screen: it comes to the front, and the app stays as it is. */
+    void out() { if (windows()) Sys.host("front"); else leave("home"); }
+    /** There is no page any more. An app that plays music, say, goes on without a window that one sees until that is over, or somebody clicks it again; every other one is done. */
+    private void over() {
+        if (windows() && Pm.get().home()) new Handler(Boot.looper).post(this::home);
+        else if (windows() && Am.get().serves()) aside();
+        else leave("home");
+    }
+    /** Its window gets small, and its pages stop. */
+    private synchronized void aside() { away = true; next(); Sys.host("away"); }
+    /** Whether it has such a service may have changed. */
+    void served() { if (windows() && away && top() == null && leaving == null && !Am.get().serves()) leave("home"); }
+    /** From the host: its user has closed the window */
+    static void close(String s) { get().leave("home"); }
+    /** It opens once more, as it was. */
+    static void again(String s) { get().leave("open " + Boot.file); }
+    /** Its window is in front: with what somebody wants from it, or ("") as it was. */
+    void front(String uri) {
+        // (it ends just now)
+        if (rather("open " + Boot.file + (uri.isEmpty() ? "" : " " + uri))) return;
+        Intent i = null;
+        if (!uri.isEmpty()) try { i = Share.arrived(Intent.parseUri(uri, Intent.URI_INTENT_SCHEME)); } catch (java.net.URISyntaxException e) { }
+        boolean was;
+        synchronized (this) { was = away; away = false; }
+        Prefs.edits();
+        if (i != null && !Intent.ACTION_MAIN.equals(i.getAction()) && start(i, null, null, -1) >= 0) { if (was) next(); return; }
+        if (top() == null) home(); else if (was) next();
     }
     private static final Object LOST = new Object();
     private static final java.util.HashMap<Class<?>, Boolean> read = new java.util.HashMap<>();
@@ -437,7 +471,7 @@ public abstract class Atm extends IActivityTaskManager.Stub {
             // (the app itself is not on its way yet)
             Handler h = new Handler(Boot.looper);
             h.postDelayed(() -> { if (stack.isEmpty()) Sys.host("toast 5000 " + tr("{0} has no screen to open", Pm.get().app.applicationInfo.loadLabel(Boot.thread.getApplication().getPackageManager()))); }, 300);
-            h.postDelayed(() -> { if (stack.isEmpty()) leave("home"); }, 2500);
+            h.postDelayed(() -> { if (stack.isEmpty()) over(); }, 2500);
             return;
         }
         ActivityInfo a = l.get(0).activityInfo;
@@ -460,7 +494,7 @@ public abstract class Atm extends IActivityTaskManager.Stub {
         if (Intent.ACTION_CHOOSER.equals(i.getAction())) { Intent x = i.getParcelableExtra(Intent.EXTRA_INTENT); if (x != null && Share.takes(x) && (x.getAction().startsWith(Intent.ACTION_SEND) || Pm.get().someone(x, x.getType(), 0x10000) == null)) return start(Share.sheet(x), null, to, req, who, wish); if (x != null && Pm.get().someone(x, x.getType(), 0x10000) != null) return start(x, x.getType(), to, req, null, wish); }
         // an app that has made its own list of those who take it, and ours is the only one
         if (i.getComponent() != null && i.getComponent().getClassName().equals("tinydroid.Share") && !i.hasExtra(Intent.EXTRA_INTENT)) return start(Share.sheet(new Intent(i).setComponent(null)), null, to, req, who, wish);
-        if (i.hasCategory(Intent.CATEGORY_HOME) && i.getComponent() == null && !Pm.get().home()) { leave("home"); return 0; }
+        if (i.hasCategory(Intent.CATEGORY_HOME) && i.getComponent() == null && !Pm.get().home()) { out(); return 0; }
         ResolveInfo r = Pm.get().someone(i, type, 0x10000);
         if (r != null && r.activityInfo.name.equals(Pm.WHICH)) return start(Share.which(i, type), null, to, req, who, wish);
         if (r == null && i.getComponent() != null) r = Pm.get().someone(i, type, 0);
@@ -469,7 +503,7 @@ public abstract class Atm extends IActivityTaskManager.Stub {
             // somebody else's: that app takes over, this one is put away
             String n = i.getComponent() != null ? i.getComponent().getPackageName() : i.getPackage();
             Apps.App a = r != null ? Apps.find(r.activityInfo.packageName) : n == null || n.equals(Pm.get().app.packageName) ? null : Apps.find(n);
-            if (a != null && !(r != null && Store.ours(r.activityInfo.name))) { i = new Intent(i); if (r != null) i.setComponent(new ComponentName(a.pkg, r.activityInfo.name)); leave("open " + a.file + " " + i.toUri(Intent.URI_INTENT_SCHEME)); return 0; }
+            if (a != null && !(r != null && Store.ours(r.activityInfo.name))) { i = new Intent(i); if (r != null) i.setComponent(new ComponentName(a.pkg, r.activityInfo.name)); leave("open " + a.file + " " + i.toUri(Intent.URI_INTENT_SCHEME)); /* what it finds out there does not come back */ if (Mate.on() && req >= 0) { Act x = of(to); if (x != null) result(x, req, 0, null, who); } return 0; }
         }
         if (r == null && i.getComponent() == null && i.getPackage() == null && Share.takes(i)) return start(Share.sheet(i), null, to, req, who, wish);
         android.net.Uri g = r == null || r.activityInfo.name.equals("tinydroid.Install") ? Install.play(i) : null;
@@ -479,6 +513,8 @@ public abstract class Atm extends IActivityTaskManager.Stub {
         return push(i, r.activityInfo, to, req, who, scene(wish));
     }
     private synchronized int push(Intent i, ActivityInfo info, IBinder to, int req, String who, Bundle options) {
+        // what nobody sees opens a page only if its user has just touched its notification, as on a phone
+        if (!Mate.rise() && away && windows()) { Log.w("ActivityTaskManager", "Background activity start was blocked: " + i); return 102; /* START_ABORTED */ }
         away = false;
         Act t = top(), from = of(to);
         int f = i.getFlags();
@@ -582,7 +618,7 @@ public abstract class Atm extends IActivityTaskManager.Stub {
             return;
         }
         if (t == null && away) { for (Act a : stack) if (a.state == PAUSED && !a.finishing) { a.state = STOPPED; a.visible = false; ClientTransaction x = tx(a); x.setLifecycleStateRequest(StopActivityItem.obtain(0)); send(x); } return; }
-        if (t == null) { leave("home"); return; }
+        if (t == null) { over(); return; }
         if (resumed == t) return;
         // (the first one comes together with the app)
         if (t.state == NEW && held == null && later && others()) return;
@@ -728,7 +764,7 @@ public abstract class Atm extends IActivityTaskManager.Stub {
     public int startActivity(IApplicationThread c, String pkg, String feat, Intent i, String type, IBinder to, String who, int req, int flags, ProfilerInfo pi, Bundle o) { return start(i, type, to, req, who, o); }
     public int startActivityAsUser(IApplicationThread c, String pkg, String feat, Intent i, String type, IBinder to, String who, int req, int flags, ProfilerInfo pi, Bundle o, int u) { return start(i, type, to, req, who, o); }
     public int startActivityAsCaller(IApplicationThread c, String pkg, Intent i, String type, IBinder to, String who, int req, int flags, ProfilerInfo pi, Bundle o, IBinder pt, boolean ig, int u) { return start(i, type, to, req, who, o); }
-    public int startActivityIntentSender(IApplicationThread c, android.content.IIntentSender s, IBinder wl, Intent fill, String type, IBinder to, String who, int req, int mask, int vals, Bundle o) { return ((Am.Pending) s).fire(0, fill, to, req, who, mask, vals, o); }
+    public int startActivityIntentSender(IApplicationThread c, android.content.IIntentSender s, IBinder wl, Intent fill, String type, IBinder to, String who, int req, int mask, int vals, Bundle o) { return s instanceof Mate.Far ? ((Mate.Far) s).fire(0, fill) : ((Am.Pending) s).fire(0, fill, to, req, who, mask, vals, o); }
     public int startActivities(IApplicationThread c, String pkg, String feat, Intent[] is, String[] types, IBinder to, Bundle o, int u) { for (Intent i : is) { start(i, null, to, -1); Act t = top(); if (t != null) to = t.token; } return 0; }
     public ComponentName getActivityClassForToken(IBinder t) { Act a = of(t); return a == null ? null : new ComponentName(a.info.packageName, a.info.name); }
     public String getPackageForToken(IBinder t) { Act a = of(t); return a == null ? null : a.info.packageName; }
@@ -748,7 +784,7 @@ public abstract class Atm extends IActivityTaskManager.Stub {
     /** The answer comes later, as on a phone: the activity is in the middle of something. */
     public void setRequestedOrientation(IBinder t, int o) { Act a = of(t); if (a == null || a.orient == o) return; a.orient = o; new Handler(Boot.looper).post(this::follow); }
     public int getRequestedOrientation(IBinder t) { Act a = of(t); return a == null ? -1 : a.orient; }
-    public boolean moveActivityTaskToBack(IBinder t, boolean non) { leave("home"); return true; }
+    public boolean moveActivityTaskToBack(IBinder t, boolean non) { if (windows() && !Pm.get().home()) aside(); else leave("home"); return true; }
     // ---- from one screen to the next: while pictures go from here to there both are seen, and the one in front can be seen through ----
     private static Bundle scene(Bundle o) { if (o == null) return null; ActivityOptions x = ActivityOptions.fromBundle(o); return x != null && x.getAnimationType() == ActivityOptions.ANIM_SCENE_TRANSITION ? o : null; }
     public Bundle getActivityOptions(IBinder t) { Act a = of(t); if (a == null) return null; Bundle o = a.options; a.options = null; return o; }

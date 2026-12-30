@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="id.tinydroid.mate.equalizer" android:versionCode="1" android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="30" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <application android:label="Test equalizer" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name="id.tinydroid.mate.Knobs" android:exported="true" android:launchMode="singleTask"><intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter></activity>
+        <service android:name="id.tinydroid.mate.Ear" android:exported="false" />
+        <receiver android:name="id.tinydroid.mate.Open" android:exported="true"><intent-filter><action android:name="android.media.action.OPEN_AUDIO_EFFECT_CONTROL_SESSION" /></intent-filter></receiver>
+        <receiver android:name="id.tinydroid.mate.Shut" android:exported="false"><intent-filter><action android:name="android.media.action.OPEN_AUDIO_EFFECT_CONTROL_SESSION" /></intent-filter></receiver>
+    </application>
+</manifest>

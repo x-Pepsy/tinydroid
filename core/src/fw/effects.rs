@@ -60,13 +60,13 @@ impl Chain {
 }
 /// All effects, and a number that grows when one of them changes
 #[derive(Default)]
-pub struct Effects { l: Vec<Rc<RefCell<Effect>>>, pub turn: u32 }
+pub struct Effects { l: Vec<Rc<RefCell<Effect>>>, /* those of the other apps (mate.rs) by the number of each, as it has told them last */ far: std::collections::BTreeMap<u32, Vec<Rc<RefCell<Effect>>>>, pub turn: u32, /* the last turn that was about our own */ mine: u32 }
 impl Effects {
     /// Makes the chain of a track what it has to be; None: it goes as it is
     pub fn chain(&self, session: u32, c: &mut Option<Box<Chain>>) {
         if c.as_ref().map_or(0, |c| c.of) == self.turn { return; }
         let mut n = Chain { of: self.turn, f: vec![], gain: 1. };
-        for e in &self.l {
+        for e in self.l.iter().chain(self.far.values().flatten()) {
             let e = e.borrow();
             if !e.on || e.session != session && e.session != 0 { continue; }
             match e.what {
@@ -97,7 +97,38 @@ impl Effects {
         // also one that does nothing is kept: it knows which turn it is of
         *c = Some(Box::new(n));
     }
-    pub fn any(&self) -> bool { self.l.iter().any(|e| { let e = e.borrow(); e.on && e.what != What::Other }) }
+    pub fn any(&self) -> bool { self.l.iter().chain(self.far.values().flatten()).any(|e| { let e = e.borrow(); e.on && e.what != What::Other }) }
+    /// One of our own has changed.
+    fn changed(&mut self) { self.turn += 1; self.mine = self.turn; }
+    pub fn turn(&self) -> u32 { self.mine }
+    /// Those of this app that do something, for the others: numbers, and what DynamicsProcessing was told
+    pub fn own(&self) -> Vec<u8> {
+        let mut o = vec![];
+        for e in &self.l {
+            let e = e.borrow();
+            if !e.on || e.what == What::Other { continue; }
+            let mut n = vec![e.what as i32, e.session as i32, e.strength as i32, e.gain, e.told.len() as i32];
+            n.extend(e.level.map(|l| l as i32));
+            for (k, v) in &e.told { n.extend(k); n.push(v.len() as i32 / 4); n.extend(v.chunks_exact(4).map(|b| i32::from_le_bytes(b.try_into().unwrap()))); }
+            o.extend(n.iter().flat_map(|v| v.to_le_bytes()));
+        }
+        o
+    }
+    /// This other app has these now. What does not make sense ends the list.
+    pub fn far(&mut self, whose: u32, b: &[u8]) {
+        let mut n = b.chunks_exact(4).map(|b| i32::from_le_bytes(b.try_into().unwrap()));
+        let mut one = || {
+            let what = match n.next()? { 0 => What::Equalizer, 1 => What::Bass, 2 => What::Loud, 3 => What::Dynamics, _ => return None };
+            let (session, strength, gain, told) = (n.next()? as u32, n.next()? as i16, n.next()?, n.next()?);
+            let mut e = Effect { what, session, on: true, level: [0; 5], preset: -1, strength, gain, me: 0, told: vec![] };
+            for l in &mut e.level { *l = n.next()?.clamp(-1500, 1500) as i16; }
+            for _ in 0..told { let k = [n.next()?, n.next()?, n.next()?]; let c = n.next()?; let v: Vec<u8> = n.by_ref().take(c.clamp(0, 64) as usize).flat_map(|v| v.to_le_bytes()).collect(); e.told.push((k, v)); }
+            Some(Rc::new(RefCell::new(e)))
+        };
+        let l: Vec<_> = std::iter::from_fn(&mut one).collect();
+        if l.is_empty() { if self.far.remove(&whose).is_none() { return; } } else { self.far.insert(whose, l); }
+        self.turn += 1;
+    }
 }
 fn of(vm: &Vm, a: A) -> Option<Rc<RefCell<Effect>>> { let h = vm.get_field(a.r(0), "mNativeAudioEffect"); if h == 0 { None } else { Some(unsafe { &*(h as usize as *const Rc<RefCell<Effect>>) }.clone()) } }
 fn ints(b: &[u8]) -> Vec<i32> { let mut v: Vec<i32> = b.chunks_exact(4).map(|b| i32::from_le_bytes(b.try_into().unwrap())).collect(); v.resize(3, 0); v }
@@ -157,7 +188,7 @@ pub fn register(n: &mut Nats) {
         let fx = &mut vm.ext.fw.audio.effects;
         let e = Rc::new(RefCell::new(Effect { what, session: a.u(5), on: false, level: [0; 5], preset: 3, strength: 0, gain: 0, me: 0, told: vec![] }));
         fx.l.push(e.clone());
-        fx.turn += 1;
+        fx.changed();
         let id = fx.turn;
         e.borrow_mut().me = id;
         if a.r(8) != 0 { vm.heap.w32(a.r(8), 8, id); }
@@ -175,12 +206,12 @@ pub fn register(n: &mut Nats) {
         let e = *unsafe { Box::from_raw(h as usize as *mut Rc<RefCell<Effect>>) };
         let fx = &mut vm.ext.fw.audio.effects;
         fx.l.retain(|x| !Rc::ptr_eq(x, &e));
-        fx.turn += 1;
+        fx.changed();
         Ok(0)
     }
     n.n("native_release", end);
     n.n("native_finalize", end);
-    n.n("native_setEnabled", |vm, a| { let Some(e) = of(vm, a) else { return Ok(WRONG) }; e.borrow_mut().on = a.z(1); vm.ext.fw.audio.effects.turn += 1; Ok(0) });
+    n.n("native_setEnabled", |vm, a| { let Some(e) = of(vm, a) else { return Ok(WRONG) }; e.borrow_mut().on = a.z(1); vm.ext.fw.audio.effects.changed(); Ok(0) });
     n.n("native_getEnabled", |vm, a| Ok(of(vm, a).is_some_and(|e| e.borrow().on) as u64));
     n.n("native_hasControl", |vm, a| Ok(of(vm, a).is_some() as u64));
     // (length, question, length, answer): how long the answer is
@@ -198,7 +229,7 @@ pub fn register(n: &mut Nats) {
         let Some(e) = of(vm, a) else { return Ok(WRONG) };
         let (p, v) = (ints(vm.heap.bytes(a.r(2))), vm.heap.bytes(a.r(4)).to_vec());
         if !e.borrow_mut().set(&p, &v) { return Ok(WRONG); }
-        vm.ext.fw.audio.effects.turn += 1;
+        vm.ext.fw.audio.effects.changed();
         Ok(0)
     });
     n.n("native_command", |_, _| Ok(0));
@@ -232,7 +263,21 @@ mod tests {
         for (b, (hz, db)) in [(200., 0.), (2000., 9.), (20000., -6.)].into_iter().enumerate() { set([0x65, 0, b as i32], &[1, f(hz), f(db)]); }
         assert_eq!((e.get(&[0x10, 0, 0]), e.get(&[0x60, 0, 0]).map(|v| v.len()), e.get(&[0x40, 0, 0])), (Some(vec![2, 0, 0, 0]), Some(12), None));
         let mut c = None;
-        Effects { l: vec![Rc::new(RefCell::new(e))], turn: 1 }.chain(7, &mut c);
+        let mut own = Effects { l: vec![Rc::new(RefCell::new(e))], turn: 1, ..Default::default() };
+        // it does the same for a track of the other app, and nothing any more once that has gone
+        let mut other = Effects::default();
+        other.far(2, &own.own());
+        // (a third one, which has none)
+        other.far(3, &[]);
+        let mut d = None;
+        other.chain(7, &mut d);
+        assert!(other.any() && d.as_ref().unwrap().f.len() == 2 && other.own().is_empty());
+        other.far(2, &[]);
+        other.chain(7, &mut d);
+        assert!(!other.any() && d.unwrap().f.is_empty());
+        own.far(1, &[9, 0, 0, 0, 1]);
+        assert!(own.far.is_empty() && own.turn == 1);
+        own.chain(7, &mut c);
         let c = c.unwrap();
         for (hz, db) in [(30., 0.), (630., 9.), (12000., -6.)] {
             let g: f32 = c.f.iter().map(|f| gain(&mut Filter { z: Default::default(), ..*f }, hz)).sum();

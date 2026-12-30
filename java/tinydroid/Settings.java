@@ -31,6 +31,10 @@ public abstract class Settings extends Binder implements IContentProvider {
         plain.put("system/system_locales", SystemProperties.get("tinydroid.locales"));
         String h = SystemProperties.get("tinydroid.hours");
         if (!h.isEmpty()) plain.put("system/time_12_24", h);
+        load();
+    }
+    private void load() {
+        v.clear();
         v.putAll(plain);
         if (FILE.exists()) try {
             for (String l : Apps.read(FILE).split("\n")) { int i = l.indexOf('='); if (i > 0) v.put(l.substring(0, i), l.substring(i + 1).replace("\\n", "\n").replace("\\\\", "\\")); else if (l.startsWith("-")) v.remove(l.substring(1)); }
@@ -46,14 +50,26 @@ public abstract class Settings extends Binder implements IContentProvider {
     void put(String table, String k, String x) {
         String at = table + "/" + k;
         synchronized (this) {
-            String old = x == null ? v.remove(at) : v.put(at, x);
-            if (Objects.equals(old, x)) return;
-            save();
+            if (Objects.equals(v.get(at), x)) return;
+            // (another app may have changed something else)
+            Mate.alone(() -> { if (Mate.on()) load(); if (x == null) v.remove(at); else v.put(at, x); save(); });
         }
+        Mate.wrote("settings");
         if (at.equals("system/user_rotation")) try { Wm.user(x == null ? "0" : x); } catch (NumberFormatException e) { }
         if (at.equals("system/time_12_24")) Boot.counts();
         // the names Android has for the rate of the screen
         if (at.equals("system/peak_refresh_rate") || at.equals("system/min_refresh_rate")) try { Prefs.fps(x == null ? 0 : Math.round(Float.parseFloat(x))); } catch (NumberFormatException e) { }
+        told(at);
+    }
+    /** Another app that is open has changed something. */
+    void anew() {
+        TreeMap<String, String> was;
+        synchronized (this) { was = new TreeMap<>(v); load(); }
+        TreeSet<String> k = new TreeSet<>(was.keySet());
+        k.addAll(v.keySet());
+        for (String at : k) if (!Objects.equals(was.get(at), v.get(at))) { if (at.equals("system/time_12_24")) Boot.counts(); told(at); }
+    }
+    private static void told(String at) {
         try { ((IContentService) Services.get("content")).notifyChange(new Uri[] { Uri.parse("content://settings/" + at) }, null, false, 0, 0, Build.VERSION.SDK_INT, "android"); } catch (RemoteException e) { }
     }
     /** An app may change what concerns the user if it was told so, and nothing of the system. */

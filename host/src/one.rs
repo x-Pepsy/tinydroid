@@ -27,6 +27,9 @@ pub fn claim(o: &mut Opt, turn: bool) {
         if o.window { os::window::say(&[&why(lang::find)]); }
         std::process::exit(TAKEN)
     }
+    // an app belongs to the home screen that has started it, and that has the claim (apps.rs). Its line is of no use to anybody else
+    #[cfg(windows)]
+    if o.mate.is_some() { if !os::one::child() { eprintln!("--mate: no home screen has started this"); std::process::exit(TAKEN); } return; }
     // one that was ended a moment ago may still be on its way out; and on Windows whoever follows another process may be here before that has said so
     let mut c = within(Duration::from_millis(if cfg!(windows) && (o.age != 0. || std::env::args().any(|a| a == "--from" || a == "--rose")) { 10_000 } else { 300 }));
     if let Claim::Heir = c { return; }

@@ -13,6 +13,7 @@ pub mod heap;
 pub mod keep;
 pub mod keys;
 pub mod link;
+pub mod mate;
 pub mod mem;
 pub mod one;
 pub mod page;
@@ -121,6 +122,8 @@ pub fn finish(code: u32) -> ! {
         // two threads may break at once: the second one waits for the end
         if ONCE.swap(true, Ordering::Relaxed) { loop { Sleep(1000); } }
         if !FOREIGN.load(Ordering::Relaxed) { crate::card::pardon(); }
+        // (the home screen does the rest)
+        if mate::broke(code) { TerminateProcess(GetCurrentProcess(), code); }
         if GUARDED.load(Ordering::Relaxed) && window::alone_here() {
             let t = CreateThread(0, 1 << 20, last, code as usize as *mut _, 0x1_0000, std::ptr::null_mut());
             // a new thread does not begin if somebody has stopped in the middle of loading a library
@@ -390,7 +393,8 @@ pub fn console() {
 /// Messages go to a file. What was said before stays in it: the next app comes in a process of its own,
 /// and whoever looks for a mistake wants to know what the one before had to say.
 pub fn log_to(p: &str, what: &str) {
-    let full = std::fs::metadata(p).map_or(false, |m| m.len() > 4 << 20);
+    // (while apps are open it is not theirs alone)
+    let full = !mate::app() && std::fs::metadata(p).map_or(false, |m| m.len() > 4 << 20);
     if full { unsafe { MoveFileExW(fs::long(p).as_ptr(), fs::long(&format!("{}-old.log", p.trim_end_matches(".log"))).as_ptr(), 1); } }
     let mut t = [0u16; 8];
     // marked as temporary: many short lines, which Windows writes all at once when the last handle is closed

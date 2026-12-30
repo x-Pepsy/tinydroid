@@ -167,7 +167,7 @@ public abstract class Pm extends IPackageManager.Stub {
     static final File GRANTS = new File("/data/system/grants");
     static java.util.Set<String> grants(String pkg) { ArraySet<String> s = new ArraySet<>(); File f = new File(GRANTS, pkg); if (f.exists()) try { for (String x : Apps.read(f).split("\n")) if (!x.isEmpty()) s.add(x); } catch (java.io.IOException e) { } return s; }
     /** To read them, change something and write them back is one thing: two who do so at the same time would each lose what the other one has said. */
-    static void grants(String pkg, java.util.function.Consumer<java.util.Set<String>> c) { synchronized (GRANTS) { java.util.Set<String> s = grants(pkg); c.accept(s); grants(pkg, s); } }
+    static void grants(String pkg, java.util.function.Consumer<java.util.Set<String>> c) { synchronized (GRANTS) { Mate.alone(() -> { java.util.Set<String> s = grants(pkg); c.accept(s); grants(pkg, s); }); } Mate.wrote("grants/" + pkg); }
     private static void grants(String pkg, java.util.Set<String> s) { File f = new File(GRANTS, pkg); if (s.isEmpty()) f.delete(); else Apps.write(f, String.join("\n", s).getBytes()); }
     /** Install-time permissions are granted; the ones that need a dialog are not, until asked for. */
     static boolean dangerous(String p) {

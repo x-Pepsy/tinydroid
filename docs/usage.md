@@ -25,6 +25,8 @@ Most settings are in the app Settings on the home screen of the device. They are
 
 You need 64-bit Windows 10 (1803) or newer on a real computer. Tinydroid [does not start in a virtual machine](#one-device-per-computer).
 
+Each app opens in a window of its own, beside the home screen and the other apps that are open. It stays until you close its window, or go back from its last page. If you close the home screen, the apps go on; the Home button of an app shows it again.
+
 Unpack the whole ZIP into a folder and start `tinydroid-v<version>.exe`. The program is not signed, so Windows may show "Windows protected your PC" the first time: choose "More info", then "Run anyway".
 
 ### A virus warning
@@ -93,7 +95,7 @@ Android Studio, Gradle, Flutter and React Native find the device as soon as `adb
 
 `screencap` leaves windows black that forbid pictures (`FLAG_SECURE`), as on a phone, and says so in `logcat`. In the window of Tinydroid and on the page of `--serve` they are there.
 
-Every app gets a new process of Tinydroid. `adb` stays connected over that, and `adb logcat` goes on with the lines of the next app, so it can be started before the app, as `flutter run` does it. So do the ports of `forward` and `reverse`. What else is open ends when the app changes: a shell somebody types into, `logcat | grep` inside the device (filter on the computer instead: `adb logcat | grep`), and connections through a forwarded port.
+Every app gets a new process of Tinydroid. `adb` stays connected over that, and `adb logcat` goes on with the lines of the next app, so it can be started before the app, as `flutter run` does it. So do the ports of `forward` and `reverse`. On Linux what else is open ends when the app changes: a shell somebody types into, `logcat | grep` inside the device (filter on the computer instead: `adb logcat | grep`), and connections through a forwarded port. On Windows several apps are open at once and all of this goes on: `adb logcat` shows the lines of all of them, and what is tapped or typed over `adb` goes to the app that you used last.
 
 There is no debugger (JDWP) yet: "Run" in Android Studio works, "Debug" does not.
 
@@ -262,7 +264,7 @@ To measure yourself, build Tinydroid and run `python3 tests/perf/memory.py`, or 
 
 ## Limitations
 
-- One app at a time. Nothing goes on in the background: jobs and alarms run while their app is open. So does what it notifies about: a dot beside the clock says that there is something, and pulling at the status bar shows it. A tool that drives an app from an app of its own does not work here for the same reason.
+- On Linux and in a browser one app is alive at a time. On Windows each app opens in a window of its own and stays until you close it. Nothing goes on for apps that are not open: jobs and alarms run while their app is. So does what it notifies about: a dot beside the clock says that there is something, and pulling at the status bar shows it, on Windows for all apps that are open. A tool that drives an app from an app of its own does not work here.
 - Games with an anti-cheat that checks what they run on are not supported.
 - An app has one process. A service that its manifest puts into a second one is not started; if the app binds to it, it runs in the same process. Only an app that wants several services of a kind at once, as Firefox does for its pages, gets something like a process for each.
 - Keyboards and wallpapers that apps bring along are not used.
