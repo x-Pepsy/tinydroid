@@ -251,6 +251,12 @@ Tablets that are nearly square.
 Open foldables.
 展开的折叠屏手机。
 
+Sharp screen in a small window
+小窗口中使用高清屏幕
+
+The screen is at least 720 pixels wide, as on a phone, and the window makes it smaller. Some apps then choose sharper videos. More work for the computer. Applies from the next app you open.
+屏幕宽度至少为 720 像素，与手机相同，再由窗口缩小显示。部分应用会因此选择更清晰的视频。电脑的负担会增加。从下次打开应用时起生效。
+
 With a shape of its own the device stays a phone or a tablet, however big the window is, and its picture is always as sharp as the window. Games get another shape when they open next.
 选择固定形状后，无论窗口多大，设备始终是手机或平板电脑的样子，画面也始终与窗口一样清晰。游戏在下次打开时才会采用新的形状。
 

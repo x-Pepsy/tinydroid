@@ -30,7 +30,7 @@ struct State {
     later: Option<(i32, i32)>, /* only the device has another size, not the window */ stays: bool, zoom: f32,
     /// the device is as big as the window (but for games); how many dots there are in an inch then, on a monitor with so many; what the device was told last (`room` and those dots), and
     /// when, as long as it has not answered
-    free: bool, /* the shape that was chosen for it, if it is not that of the window, and how many pixels its shorter side has there while nothing is in the way */ form: Option<Form>, side: i32, base: i32, per: i32, told: (i32, i32, i32), asked: Option<Instant>, /* is it maximized, and has it got back a size since then that may not fit the way the device is held now */ wide: bool, askew: bool,
+    free: bool, /* it has at least `FINE` pixels on its shorter side, however small the window is */ fine: bool, /* the shape that was chosen for it, if it is not that of the window, and how many pixels its shorter side has there while nothing is in the way */ form: Option<Form>, side: i32, base: i32, per: i32, told: (i32, i32, i32), asked: Option<Instant>, /* is it maximized, and has it got back a size since then that may not fit the way the device is held now */ wide: bool, askew: bool,
     /// keys that are down, whether somebody writes text, whether the character of the last key is not wanted
     /* which keys are down, and what each went down as */ held: Vec<(usize, i32)>, /* an input method works on something; where its list of words belongs, in points of the device */ half: bool, caret: [i32; 4], typing: bool, mute: bool,
     game: bool, how: u8, /* when the mouse has moved last and where, and whether one sees it */ mouse: (i32, i32), moved: Option<Instant>, gone: bool,
@@ -39,7 +39,7 @@ static mut S: State = State {
     wnd: 0, tick: 0, dev: (0, 0), dots: 320, bar: 44, client: (0, 0), at: Rect { l: 0, t: 0, r: 0, b: 0 }, input: Vec::new(), asks: Vec::new(), down: false, hover: -1, press: -1, high: 0,
     whole: false, need: None, came: None, alone: None, parts: carry::Parts::NONE, again: Rect { l: 0, t: 0, r: 0, b: 0 }, when: 0, about: true,
     net: true, fps: 0, shown: false, old: 0, font: 0, leaving: false, modal: false, busy: false, turn: None, helper: 0, first: None, drawn: false, next: 0, place: Rect { l: 0, t: 0, r: 0, b: 0 },
-    big: false, wish: false, up: false, back: Rect { l: 0, t: 0, r: 0, b: 0 }, later: None, stays: false, zoom: 1., free: false, form: None, side: 0, base: 0, per: 96, told: (0, 0, 0), asked: None, wide: false, askew: false, held: Vec::new(), half: false, caret: [0; 4], typing: false, mute: false, game: false, how: 0, mouse: (0, 0), moved: None, gone: false,
+    big: false, wish: false, up: false, back: Rect { l: 0, t: 0, r: 0, b: 0 }, later: None, stays: false, zoom: 1., free: false, fine: false, form: None, side: 0, base: 0, per: 96, told: (0, 0, 0), asked: None, wide: false, askew: false, held: Vec::new(), half: false, caret: [0; 4], typing: false, mute: false, game: false, how: 0, mouse: (0, 0), moved: None, gone: false,
 };
 #[allow(static_mut_refs)]
 fn s() -> &'static mut State { unsafe { &mut S } }
@@ -64,6 +64,25 @@ fn usual(most: i32) -> (i32, i32, i32) {
     let bar = 44 * dpi() / 96;
     USUAL.into_iter().rev().find(|s| { let (w, h) = frame(s.0, s.1 + bar); s.0 <= most && w <= a.r - a.l && h <= a.b - a.t }).unwrap_or((360, 640, 160))
 }
+/// What phones have at least. Some apps go by the width of the screen when they choose how good a video is, and a window is narrower than that on most monitors.
+const FINE: i32 = 720;
+/// How big a device is that has no fewer pixels than that, in a window with this room (width, height, dots per inch): the window makes its picture smaller. `lies`: the device lies on its side
+fn finer((w, h, dpi): (i32, i32, i32), form: Option<Form>, lies: bool) -> (i32, i32, i32) {
+    let d = form.map_or((w, h, dpi), |f| f.within((w, h), lies));
+    let n = d.0.min(d.1).max(1);
+    if n >= FINE { return (w, h, dpi); }
+    let k = |x: i32| (x * FINE + n - 1) / n;
+    match form {
+        // (a window that has this shape to a few pixels: the device is not to change with each of them)
+        Some(f) if w - d.0 <= 8 && h - d.1 <= 8 => f.within(if lies { (f.long(FINE), FINE) } else { (FINE, f.long(FINE)) }, lies),
+        _ => (k(w), k(h), dpi * FINE / n),
+    }
+}
+/// The same for this window, if somebody has chosen it
+fn pixels(d: (i32, i32, i32), lies: bool) -> (i32, i32, i32) { let t = s(); if t.fine { finer(d, t.form, lies) } else { d } }
+pub fn fine(on: bool) { s().fine = on; }
+/// The size and the dots per inch of a device in a window that has this room to begin with (`begin`)
+pub fn roomy(d: (i32, i32, i32)) -> (i32, i32, i32) { pixels(d, s().form.map_or(d.0 > d.1, |f| f.lies)) }
 /// The device takes the size of its window from now on. Which one to begin with: that of the window before this one, or a phone as high as the monitor allows. `dots`: dots per inch, if
 /// somebody has said how many. `form`: the shape that was chosen for it
 pub fn begin(dots: Option<i32>, form: Option<Form>) -> (i32, i32, i32) {
@@ -89,7 +108,9 @@ pub fn shaped(f: Option<Form>) -> Option<(i32, i32, i32)> {
     (t.form, t.zoom) = (f, 1.);
     let d = first();
     t.side = d.0.min(d.1);
-    if turns() { Some((d.0, d.1, t.base)) } else { None }
+    // (what it has now belongs to the other shape)
+    if t.fine { t.told = (0, 0, 0); }
+    if turns() { Some(roomy((d.0, d.1, t.base))) } else { None }
 }
 /// How big the device is for a game: no more than what `fit` says, or that in the chosen shape
 pub fn small(dots: Option<i32>) -> (i32, i32, i32) {
@@ -173,7 +194,8 @@ pub fn open(w: i32, h: i32, net: bool) {
         let c = WndClass { size: std::mem::size_of::<WndClass>() as u32, style: 0, f: message, cx: 0, wx: 0, inst, icon, cursor: LoadCursorW(0, 32512), back: 0, menu: 0, name: name.as_ptr(), small: icon };
         RegisterClassExW(&c);
         let t = s();
-        t.dev = (w, h);
+        let d = if t.free { roomy((w, h, t.base)) } else { (w, h, 0) };
+        t.dev = (d.0, d.1);
         t.net = net;
         t.bar = 44 * dpi() / 96;
         t.tick = CreateWaitableTimerExW(0, 0, 2, 0x1f_0003);
@@ -204,7 +226,8 @@ unsafe fn shape(r: Rect) {
     let (w, h) = (t.dev.0 as f32, t.dev.1 as f32);
     let edge = frame(0, 0);
     // (one that has the pixels of its window gets back what it had before there was no room for it)
-    let zoom = if native() && t.form.is_some() { t.side as f32 / t.dev.0.min(t.dev.1) as f32 } else { t.zoom };
+    let side = if t.form.is_some() { t.side } else { let r = room(); r.0.min(r.1) };
+    let zoom = if native() && (t.form.is_some() || t.fine) { side as f32 / t.dev.0.min(t.dev.1) as f32 } else { t.zoom };
     let k = zoom.min((a.r - a.l - edge.0) as f32 / w).min((a.b - a.t - edge.1 - t.bar) as f32 / h).max(0.1);
     let (fw, fh) = frame((w * k).round() as i32, (h * k).round() as i32 + t.bar);
     let x = ((r.l + r.r - fw) / 2).min(a.r - fw).max(a.l);
@@ -231,7 +254,9 @@ unsafe fn follow() {
         GetWindowRect(t.wnd, &mut r);
         shape(r);
         // that is the size that the device has
-        if room() == t.dev { t.told = (t.dev.0, t.dev.1, t.base); }
+        let (w, h) = room();
+        let d = pixels((w, h, t.base), t.dev.0 > t.dev.1);
+        if (d.0, d.1) == t.dev { t.told = (w, h, t.base); }
     }
     layout();
     InvalidateRect(t.wnd, std::ptr::null(), 0);
@@ -768,15 +793,16 @@ pub fn pump(m: &mut Machine) {
     }
 }
 /// The device gets the size that the window has now: one step after the other, however fast somebody drags its edge. The next one is due when the picture of the last one is there, or if
-/// that does not come. What has come until then is scaled. (A device with a shape of its own only gets other dots per inch from that, for which apps are made again: once, when it is over.)
+/// that does not come. What has come until then is scaled. (A device with a shape of its own, or with more pixels than the window, only gets other dots per inch from that, for which apps are made again: once, when it is over.)
 fn follows(m: &mut Machine) {
     let t = s();
-    if !t.shown || t.later.is_some() || t.modal && t.form.is_some() || t.asked.is_some_and(|a| a.elapsed() < Duration::from_secs(3)) || unsafe { IsIconic(t.wnd) } != 0 { return; }
+    if !t.shown || t.later.is_some() || t.modal && (t.form.is_some() || t.fine) || t.asked.is_some_and(|a| a.elapsed() < Duration::from_secs(3)) || unsafe { IsIconic(t.wnd) } != 0 { return; }
     let (w, h) = room();
     if (w, h, t.base) == t.told || w < 1 || h < 1 { return; }
     (t.told, t.asked) = ((w, h, t.base), Some(Instant::now()));
     // a window that was maximized gets back a size that may not suit the app in front; any other size is somebody's wish
-    m.resize(w, h, t.base, !std::mem::take(&mut t.askew));
+    let d = pixels((w, h, t.base), t.dev.0 > t.dev.1);
+    m.resize(d.0, d.1, d.2, !std::mem::take(&mut t.askew));
 }
 /// The clock that all processes have
 pub fn ms() -> u64 { unsafe { GetTickCount64() } }
@@ -1099,4 +1125,25 @@ pub fn helper(d: &str, owner: H, files: &[String]) -> i32 {
     let r = match (app, kept.len()) { (Some(a), _) => a, (None, 0) => return 4, (None, 1) => format!("say {}", tr!("Copied to Downloads: {0}", kept[0])), (None, n) => format!("say {}", tr!("{0} {0|file|files} copied to Downloads", n)) };
     let _ = std::fs::write(picked(d), r);
     0
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_small_window_has_a_sharp_screen() {
+        let phone = Form::named("19.5:9");
+        // whatever the window is to a few pixels, the device in it is the same
+        for r in [(415, 901, 184), (415, 899, 184), (418, 901, 184), (448, 971, 199)] { assert_eq!(finer(r, phone, false), (720, 1560, 320)); }
+        assert_eq!(finer((901, 415, 184), phone, true), (1560, 720, 320));
+        // one that has enough stays as it is, and so does a wide window
+        assert_eq!(finer((900, 1950, 400), phone, false), (900, 1950, 400));
+        assert_eq!(finer((1400, 900, 240), None, true), (1400, 900, 240));
+        // as many dp as before
+        assert_eq!(finer((540, 960, 240), None, false), (720, 1280, 320));
+        // a phone in the middle of a wide window has enough of it
+        let (w, h, _) = finer((1920, 1000, 240), phone, false);
+        assert!((720..=722).contains(&phone.unwrap().within((w, h), false).0), "{w}x{h}");
+        // a tablet lies
+        assert_eq!(finer((800, 600, 120), Form::named("4:3"), true), (960, 720, 144));
+    }
 }

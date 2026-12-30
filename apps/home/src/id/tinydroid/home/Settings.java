@@ -82,6 +82,7 @@ public class Settings extends Activity {
             String[] shape = Prefs.SHAPES.clone();
             shape[0] = tr("Like the window");
             drop(shape, like, () -> Math.max(0, Arrays.asList(Prefs.SHAPES).indexOf(Prefs.shape())), i -> Prefs.shape(Prefs.SHAPES[i]));
+            row(l, tr("Sharp screen in a small window"), tr("The screen is at least 720 pixels wide, as on a phone, and the window makes it smaller. Some apps then choose sharper videos. More work for the computer. Applies from the next app you open."), false, Prefs::fine, () -> Prefs.fine(!Prefs.fine()));
             t = text(tr("With a shape of its own the device stays a phone or a tablet, however big the window is, and its picture is always as sharp as the window. Games get another shape when they open next."), 13, 0xff5b6b8a, "sans-serif");
             t.setPadding(dp(20), 0, dp(20), dp(8));
             l.addView(t);

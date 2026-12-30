@@ -125,6 +125,9 @@ public final class Prefs {
     }
     /** Is the device as big as its window allows? */
     public static boolean shapes() { return Sys.display()[5] != 0; }
+    /** Has it at least as many pixels as a phone, however small its window is? The host reads it when the next app starts. */
+    public static boolean fine() { return get("fine", "0").equals("1"); }
+    public static void fine(boolean on) { put("fine", on ? "1" : null); }
     // ---- mode for games: no limit for memory, smooth pictures ----
     public static final String[] GAME = { "auto", "on", "off" };
     /** What was chosen: always, never, or for whatever is a game */

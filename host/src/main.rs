@@ -967,10 +967,12 @@ fn window_first(o: &mut Opt) -> Result<(), String> {
         let dots = std::env::args().any(|a| a == "--dpi").then_some(o.cfg.dpi);
         let form = disk::text(format!("{d}/data/system/prefs")).ok().and_then(|s| s.lines().find_map(|l| tinydroid_core::fw::view::Form::named(l.strip_prefix("shape=")?)));
         let game = sharp(o, &d);
-        (o.cfg.w, o.cfg.h, o.cfg.dpi) = w::begin(dots, form);
+        w::fine(chosen(&d, "fine=1"));
+        let room = w::begin(dots, form);
         (o.cfg.phone, o.cfg.form) = (Some(game.map_or_else(|| w::small(dots), w::formed)), form);
-    }
-    w::open(o.cfg.w, o.cfg.h, o.cfg.net);
+        w::open(room.0, room.1, o.cfg.net);
+        (o.cfg.w, o.cfg.h, o.cfg.dpi) = w::roomy(room);
+    } else { w::open(o.cfg.w, o.cfg.h, o.cfg.net); }
     w::dots(o.cfg.dpi);
     Ok(())
 }
