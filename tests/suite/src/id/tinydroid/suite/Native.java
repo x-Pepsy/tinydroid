@@ -36,6 +36,8 @@ class Native {
     @CriticalNative static native double third(double x);
     static native int register(); static native boolean describe(Runnable r); static native int letters();
     static native int itself(int[] large, int[] small);
+    /** new String(b, charset), first the object and then the constructor, called in one of six ways; -1: only the object */
+    static native String steps(int how, byte[] b, String charset);
     /** A part of an open file, or a whole one by its name, played by OpenSL ES: 0, or which step went wrong */
     static native int song(int fd, long off, long len, String path, int ms);
     static void all(Suite s) {
@@ -48,6 +50,12 @@ class Native {
             t.start(); Thread.sleep(20);
             Suite.eq(signal(), 15);
             q.put("mail"); t.join(); Suite.eq(got[0], "mail");
+        });
+        s.test("strings that native code makes in two steps", () -> {
+            Suite.eq(steps(-1, null, null), "");
+            for (String x : new String[] { "", "plain", "perch\u00e9 \u6f22\u5b57 \ud83d\ude00" }) for (int k = 0; k < 12; k++) { String r = steps(k, x.getBytes("UTF-8"), "UTF-8"); Suite.eq(r, x); Suite.eq(r.hashCode(), x.hashCode()); }
+            // what the factory throws arrives, and the next one is made as ever
+            for (int k = 0; k < 6; k++) { int how = k; Robust.fails(java.io.UnsupportedEncodingException.class, () -> steps(how, new byte[1], "nobody's")); Robust.fails(NullPointerException.class, () -> steps(how, null, "UTF-8")); Suite.eq(steps(k, new byte[] { 65 }, "UTF-8"), "A"); }
         });
         s.test("signals in the middle", () -> Suite.eq(middle(), 8));
         s.test("the world stops, and goes on", () -> { for (int k = 0; k < 2; k++) Suite.eq(world(), 0); });

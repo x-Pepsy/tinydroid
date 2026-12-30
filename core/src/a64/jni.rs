@@ -39,6 +39,15 @@ pub fn deref(vm: &Vm, c: &Ctx, h: u64) -> Ref {
     let i = (h >> 3) as usize;
     match h & 7 { LOCAL => c.locals.get(i).copied().unwrap_or(0), GLOBAL => vm.globals[place(vm, h)], WEAK => { let w = vm.globals[place(vm, h)]; if w == 0 { 0 } else { vm.heap.r32(w, vm.heap.referent_off) } } _ => 0 }
 }
+/// Something else is behind this reference from now on.
+fn change(vm: &mut Vm, c: &mut Ctx, h: u64, r: Ref) {
+    match h & 7 {
+        LOCAL => if let Some(l) = c.locals.get_mut((h >> 3) as usize) { *l = r; },
+        GLOBAL => { let i = place(vm, h); if i != 0 { vm.globals[i] = r; } }
+        WEAK => { let w = vm.globals[place(vm, h)]; if w != 0 { vm.heap.wref(w, vm.heap.referent_off, r); } }
+        _ => {}
+    }
+}
 /// Method and field ids point at a small record, in case somebody looks inside.
 fn mid(vm: &mut Vm, m: MethodId) -> u64 { let p = vm.proc(); if let Some(a) = p.mids.get(&m) { return *a; } let a = g_alloc(48, 16); unsafe { std::ptr::write_bytes(a as usize as *mut u8, 0, 48); } let x = vm.mth(m); w32(a, 0); w32(a + 4, x.access()); w32(a + 12, x.didx as u32); w32(a + 40, m); w32(a + 44, 0x4d49_4421); p.mids.insert(m, a); a }
 fn mid_of(a: u64) -> Result<MethodId, Trap> { if a < 4096 || a & 15 != 0 || r32(a + 44) != 0x4d49_4421 { return Err(Trap::New("Ljava/lang/InternalError;", format!("JNI call with {a:#x}, which is no jmethodID"))); } Ok(r32(a + 40)) }
@@ -118,11 +127,11 @@ fn args(vm: &mut Vm, c: &mut Ctx, m: MethodId, mode: u8, at: usize) -> Vec<u32> 
     }
     v
 }
-/// Continuation of every call into Java: st = [shorty character, object handed back].
+/// Continuation of every call into Java: st = [shorty character, object handed back], or for the constructor of a string ['U', the two halves of the reference that it was called with].
 fn returned(vm: &mut Vm, st: &[u32], r: Result<u64, Ref>) -> NRes {
     let c = vm.ctx().unwrap();
     match r {
-        Ok(v) => { let (v, d) = match st[0] as u8 { b'L' => (local(c, v as u32), 0), b'F' | b'D' => (v, v), b'N' => (local(c, st[1]), 0), b'V' => (0, 0), b'Z' => (v & 1, 0), b'I' | b'S' | b'B' => (v as i32 as i64 as u64, 0), _ => (v, 0) }; c.cpu.w(0, v); if matches!(st[0] as u8, b'F' | b'D') { c.cpu.v[0] = [d, 0]; } }
+        Ok(v) => { let (v, d) = match st[0] as u8 { b'L' => (local(c, v as u32), 0), b'F' | b'D' => (v, v), b'N' => (local(c, st[1]), 0), b'V' => (0, 0), b'U' => { change(vm, c, st[1] as u64 | (st[2] as u64) << 32, v as u32); (0, 0) } b'Z' => (v & 1, 0), b'I' | b'S' | b'B' => (v as i32 as i64 as u64, 0), _ => (v, 0) }; c.cpu.w(0, v); if matches!(st[0] as u8, b'F' | b'D') { c.cpu.v[0] = [d, 0]; } }
         Err(e) => { c.exc = e; c.cpu.w(0, 0); c.cpu.v[0] = [0, 0]; }
     }
     Ok(0)
@@ -145,6 +154,12 @@ fn call(vm: &mut Vm, c: &mut Ctx, t: u8, kind: u8, mode: u8) -> NRes {
     }
     let o = deref(vm, c, c.cpu.x[1]);
     if o == 0 { return Err(Trap::New("Ljava/lang/NullPointerException;", format!("JNI call on null: {}", vm.mpretty(m)))); }
+    if vm.mth(m).class == vm.k.string && vm.mth(m).flags & MF_CTOR != 0 {
+        // Code that was translated from Java makes a string in two steps: AllocObject, then the constructor. The one that is there cannot get any text,
+        // so the string from the factory takes its place, as on Android
+        let (m, h) = (crate::natives::lang::string_factory(vm, m), c.cpu.x[1]);
+        return Err(Trap::call(m, &a).then(returned, &[b'U' as u32, h as u32, (h >> 32) as u32], 0).catching().retry());
+    }
     a.insert(0, o);
     let m = if kind == 1 { m } else { let oc = vm.heap.class_of(o); vm.select(oc, m) };
     invoke(m, &a, t, 0)

@@ -650,3 +650,26 @@ long Java_id_tinydroid_suite_Native_grows(void *env, void *cls, void *path, long
     if (munmap(b, 4096) || mmap(b + 16384, 4096, 3, 0x32, -1, 0) != b + 16384 || ftruncate(fd, 0)) return -3;
     munmap(room + 16384, 49152); close(fd); return (long)b;
 }
+
+// A string as code makes it that was translated from Java: the object first, then its constructor, which Android answers with another string behind the same reference. how % 6: CallVoidMethod or
+// CallNonvirtualVoidMethod, each with arguments, a list or an array of them; from 6 on with a global reference
+static void listed(void **e, void *env, int n, void *o, void *k, void *m, ...) {
+    __builtin_va_list l; __builtin_va_start(l, m);
+    if (n == 62) ((void (*)(void *, void *, void *, __builtin_va_list))e[62])(env, o, m, l); else ((void (*)(void *, void *, void *, void *, __builtin_va_list))e[92])(env, o, k, m, l);
+    __builtin_va_end(l);
+}
+void *Java_id_tinydroid_suite_Native_steps(void *env, void *cls, int how, void *bytes, void *charset) {
+    void **e = *(void ***)env, *k = ((void *(*)(void *, const char *))e[6])(env, "java/lang/String"), *o = ((void *(*)(void *, void *))e[27])(env, k), *r = o; if (how < 0) return o;
+    void *m = ((void *(*)(void *, void *, const char *, const char *))e[33])(env, k, "<init>", "([BLjava/lang/String;)V"), *v[2] = { bytes, charset };
+    if (how > 5) r = ((void *(*)(void *, void *))e[21])(env, o);
+    switch (how % 6) {
+        case 0: ((void (*)(void *, void *, void *, ...))e[61])(env, r, m, bytes, charset); break;
+        case 1: listed(e, env, 62, r, k, m, bytes, charset); break;
+        case 2: ((void (*)(void *, void *, void *, void **))e[63])(env, r, m, v); break;
+        case 3: ((void (*)(void *, void *, void *, void *, ...))e[91])(env, r, k, m, bytes, charset); break;
+        case 4: listed(e, env, 92, r, k, m, bytes, charset); break;
+        case 5: ((void (*)(void *, void *, void *, void *, void **))e[93])(env, r, k, m, v); break;
+    }
+    if (how > 5) { o = ((void *(*)(void *, void *))e[25])(env, r); ((void (*)(void *, void *))e[22])(env, r); }
+    return o;
+}
