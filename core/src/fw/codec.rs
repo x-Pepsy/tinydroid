@@ -84,6 +84,7 @@ pub fn register(n: &mut Nats) {
         if h == 0 { return Ok(0); }
         let s = unsafe { &*(h as *const SurfRc) }.clone();
         let now = vm.host.now();
+        vm.ext.fw.film = now;
         // an app that looks at every picture is given the time for it
         if s.borrow().line.as_ref().is_some_and(|l| l.full(now)) { vm.t().wake_at = now + 1_000_000; return Err(Trap::Block(Wait::Sleep)); }
         // an ImageReader gets it as it is

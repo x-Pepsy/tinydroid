@@ -290,17 +290,24 @@ pub fn game(vm: &mut Vm, on: bool) {
     if vm.ext.fw.game == on { return; }
     vm.ext.fw.game = on;
     if on { super::view::play(vm); }
-    vm.ext.fw.ram_mb = if on { 4096 } else { 512 };
+    let ram = prop(vm, "tinydroid.ram").and_then(|v| v.parse().ok()).unwrap_or(512);
+    tell_ram(vm, if on { ram.max(4096) } else { ram });
     // the collector comes less often: it costs as much as there is that lives, not as there is garbage
     if !vm.heap.check { vm.heap.young_limit = if on { 8 << 20 } else { 1536 << 10 }; }
-    // for apps that choose by these how good a picture they can afford
-    for (k, v) in [("ro.config.low_ram", if on { "false" } else { "true" }), ("dalvik.vm.heapsize", if on { "512m" } else { "64m" }), ("dalvik.vm.heapgrowthlimit", if on { "256m" } else { "64m" })] { set_prop(vm, k, v); }
     #[cfg(target_arch = "x86_64")]
     crate::a64::jit::game(on);
     crate::gl::pool::game(on);
     crate::gl::host::prefer_gpu(on);
     vm.host.game(on);
 }
+/// How much memory apps hear that the device has. Many choose by it how good a picture they can afford, and how much they keep: it says nothing about what Tinydroid itself may use.
+pub fn tell_ram(vm: &mut Vm, mb: u32) {
+    vm.ext.fw.ram_mb = mb;
+    let small = little(vm);
+    for (k, v) in [("ro.config.low_ram", if small { "true" } else { "false" }), ("dalvik.vm.heapsize", if small { "64m" } else { "512m" }), ("dalvik.vm.heapgrowthlimit", if small { "64m" } else { "256m" })] { set_prop(vm, k, v); }
+}
+/// Phones with less than 2 GB say of themselves that they have little.
+pub fn little(vm: &Vm) -> bool { vm.ext.fw.ram_mb < 2048 }
 /// Processors that apps see. They make as many threads, each with buffers and a stack of its own, but one thread runs them
 /// all: two are enough to share work, more would only cost memory. Games compute in several threads because they expect to.
 pub fn cores(vm: &Vm) -> u32 { if vm.ext.fw.game { 4 } else { prop(vm, "tinydroid.cores").and_then(|v| v.parse().ok()).unwrap_or(2).clamp(1, 7) } }

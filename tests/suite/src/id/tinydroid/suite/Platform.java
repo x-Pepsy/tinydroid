@@ -123,6 +123,32 @@ class Platform {
             eq(new File("/proc/self/task").listFiles().length > 3, true); eq(new File("/system/bin/sh").canExecute() && new File("/system/bin/ls").isFile(), true); for (String n : new String[] { "/system/bin/su", "/dev/not-there", "/proc/not-there", "/sys/devices/system/cpu/cpu99" }) eq(new File(n).exists(), false);
             try (java.nio.file.DirectoryStream<java.nio.file.Path> l = Files.newDirectoryStream(Paths.get("/proc/self"))) { int n = 0; for (java.nio.file.Path p : l) n++; eq(n > 8, true); }
         });
+        s.test("how much memory the device has", () -> {
+            // an app asks in one of these places, and hears the same everywhere (--ram)
+            android.app.ActivityManager a = s.getSystemService(android.app.ActivityManager.class); android.app.ActivityManager.MemoryInfo m = new android.app.ActivityManager.MemoryInfo(); a.getMemoryInfo(m);
+            eq(read("/proc/meminfo").split("\n")[0].replaceAll("[^0-9]", ""), "" + (m.totalMem >> 10)); eq(m.availMem > 0 && m.availMem <= m.totalMem, true);
+            boolean little = m.totalMem < 2L << 30;
+            eq(a.isLowRamDevice(), little); eq(a.getMemoryClass(), little ? 64 : 256); eq(a.getLargeMemoryClass(), little ? 64 : 512);
+            Runtime r = Runtime.getRuntime(); eq(r.maxMemory() >= (long) a.getMemoryClass() << 20, true);
+            // whoever needs more than that gets it, and does not hear that it is nearly full
+            byte[] b = new byte[120 << 20]; b[1] = 1; long used = r.totalMemory() - r.freeMemory(); eq(used > 120 << 20 && used + b[1] < r.maxMemory() / 3 * 2, true);
+        });
+        s.test("who hears that memory is short", () -> {
+            // more than the budget: an app on a device with little is asked to let go of something (it can take a minute until it is asked again), one that was told
+            // there is plenty is left alone, as it may close what somebody is looking at
+            android.app.ActivityManager a = s.getSystemService(android.app.ActivityManager.class); java.util.concurrent.LinkedBlockingQueue<Integer> said = new java.util.concurrent.LinkedBlockingQueue<>();
+            ComponentCallbacks2 c = new ComponentCallbacks2() {
+                @Override public void onTrimMemory(int l) { said.add(l); }
+                @Override public void onLowMemory() { }
+                @Override public void onConfigurationChanged(android.content.res.Configuration x) { }
+            };
+            s.getApplicationContext().registerComponentCallbacks(c);
+            try {
+                byte[] b = new byte[64 << 20]; Random r = new Random(1); r.nextBytes(b); Integer l = null; int sum = 0;
+                for (int i = 0; i < (a.isLowRamDevice() ? 130 : 14) && l == null; i++) { for (int k = 0; k < b.length; k += 4096) sum += b[k]; l = said.poll(500, java.util.concurrent.TimeUnit.MILLISECONDS); }
+                eq(l, a.isLowRamDevice() ? (Integer) 15 : null); eq(sum != 1, true);
+            } finally { s.getApplicationContext().unregisterComponentCallbacks(c); }
+        });
         s.test("where the app lies", () -> {
             String f = s.getPackageCodePath(); eq(f, "/data/app/id.tinydroid.suite-1/base.apk"); eq(s.getApplicationInfo().nativeLibraryDir, "/data/app/id.tinydroid.suite-1/lib/arm64"); File d = new File(f).getParentFile();
             eq(new HashSet<>(Arrays.asList(d.list())).containsAll(Arrays.asList("base.apk", "lib")), true); eq(d.isDirectory(), true);

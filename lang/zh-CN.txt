@@ -161,6 +161,21 @@ Several cores at once
 Apps that have a lot to compute use up to four cores and are done sooner. Turn this off if an app has problems with it. Applies from the next app you open.
 计算量大的应用最多可同时使用 4 个核心，加快处理速度。如果应用因此出现问题，请关闭此选项。从下次打开应用时起生效。
 
+Memory for apps
+应用可用内存
+
+Like a small phone. Apps use the least RAM.
+相当于低配手机。应用占用的内存最少。
+
+Like most phones. Many apps show better pictures and videos, and use more RAM.
+相当于大多数手机。许多应用会显示更清晰的图片和视频，也会占用更多内存。
+
+Like a large phone. Apps may keep even more.
+相当于高配手机。应用可以保留更多内容。
+
+This is what apps are told that the device has. From 4 GB on Tinydroid also spends less time on keeping them small. Applies from the next app you open.
+应用会认为设备有这么多内存。选择 4 GB 或更多时，Tinydroid 也会减少压缩内存所花的时间。从下次打开应用时起生效。
+
 Game graphics (OpenGL)
 游戏画面 (OpenGL)
 

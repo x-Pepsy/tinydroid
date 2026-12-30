@@ -57,6 +57,12 @@ public class Settings extends Activity {
         row(l, tr("Keys for games"), tr("What the keys of the keyboard touch in a game, for each app."), false, null, () -> startActivity(new android.content.Intent().setClassName("android", "tinydroid.KeyPage")));
         section(l, tr("Processor"));
         row(l, tr("Several cores at once"), tr("Apps that have a lot to compute use up to four cores and are done sooner. Turn this off if an app has problems with it. Applies from the next app you open."), false, Prefs::many, () -> Prefs.many(!Prefs.many()));
+        section(l, tr("Memory for apps"));
+        String[] ram = { "512 MB", "4 GB", "8 GB" }, much = { tr("Like a small phone. Apps use the least RAM."), tr("Like most phones. Many apps show better pictures and videos, and use more RAM."), tr("Like a large phone. Apps may keep even more.") };
+        for (int i = 0; i < Prefs.RAM.length; i++) { int n = Prefs.RAM[i]; row(l, ram[i], much[i], true, () -> Prefs.ram() == n, () -> Prefs.ram(n)); }
+        t = text(tr("This is what apps are told that the device has. From 4 GB on Tinydroid also spends less time on keeping them small. Applies from the next app you open."), 13, 0xff5b6b8a, "sans-serif");
+        t.setPadding(dp(20), 0, dp(20), dp(8));
+        l.addView(t);
         section(l, tr("Game graphics (OpenGL)"));
         String[] gl = { tr("Automatic"), tr("Graphics card"), tr("Processor") }, for_ = { tr("The graphics card for games, the processor for other apps."), tr("For all apps. The driver alone can use hundreds of MB of RAM."), tr("Uses the least RAM. Choose this if a game looks wrong.") };
         for (int i = 0; i < Prefs.GL.length; i++) { String n = Prefs.GL[i]; row(l, gl[i], for_[i], true, () -> Prefs.gl().equals(n), () -> Prefs.gl(n)); }

@@ -189,7 +189,7 @@ Objects lie in regions of 64 KiB (`heap.rs`). New ones are collected often and q
 
 Pages of mapped files are released when they exceed seven eighths of the budget, or every second if they have grown by 6 MB. What is read once from an APK is released after every megabyte. On Windows, which leaves such pages in the working set until somebody asks, the pages of this program and of the libraries of Windows are released, too (`host/src/win/count.rs`). They stay in the memory of the system while there is room, so what is touched again comes back at once.
 
-An app that needs more than the budget is asked to give back its caches (`Keeper` in `machine.rs`): `onTrimMemory`, as on a phone that is short of memory, after three seconds above the budget, then at most every 20 seconds. It hears nothing while somebody scrolls.
+An app that needs more than the budget is asked to give back its caches (`Keeper` in `machine.rs`): `onTrimMemory`, as on a phone that is short of memory, after three seconds above the budget, then at most every 20 seconds. It hears nothing while somebody scrolls or a video plays (unless it needs eight times as much), and on a device that says it has 2 GB or more (`--ram`) not before it needs a quarter of that, at most 1 GB.
 
 ### Small things that matter
 

@@ -212,7 +212,8 @@ const HELP: &str = "  --serve PORT     show the screen at http://localhost:PORT
   --share DIR      a folder of this computer that apps see as /sdcard/Computer
   --sim CC         a SIM card from this country, e.g. id or my, to try apps with (default: no card)
   --adb [PORT]     let adb of this computer connect to port 5555 or another one; --no-adb: do not
-  --budget MB      give file pages back and pack unused memory above this (default 50)
+  --budget MB      give file pages back and pack unused memory above this (default 50; a 16th of --ram from 2048 on)
+  --ram MB         memory that apps hear the device has (default: as in the settings, 512): with 4096 many show better pictures and videos, and need more
   --no-pack        never pack memory
   --no-jit         never translate native code of apps, only interpret it (as TINYDROID_JIT=0 does)
   --safe-writes    caches of apps on the disk instead of in memory, and data goes to the disk when an app asks for it
@@ -292,6 +293,7 @@ fn main() {
             "--locale" => o.speaks = Some(v),
             "--sim" => o.cfg.sim = if v == "none" { String::new() } else { v.to_lowercase() },
             "--budget" => o.cfg.budget_mb = num("--budget", &v),
+            "--ram" => o.cfg.ram_mb = num::<u32>("--ram", &v).clamp(256, 16384),
             "--app" => o.apps.push(v),
             "--open" => o.open = Some(v),
             // it comes from outside: whatever stands behind it is a part of it and no option
@@ -433,6 +435,12 @@ fn run(mut o: Opt, raw: Vec<String>) -> Result<(), String> {
     o.cfg.here(o.speaks.clone().unwrap_or_else(os::languages), os::zone(), os::hours(), &disk::text(format!("{}/data/system/prefs", o.data)).unwrap_or_default());
     if let Some(l) = &o.speaks { o.cfg.locale = l.clone(); }
     // the settings of the device can say so, too
+    if !std::env::args().any(|a| a == "--ram") {
+        let set = disk::text(format!("{}/data/system/prefs", o.data)).unwrap_or_default();
+        if let Some(n) = set.lines().find_map(|l| l.strip_prefix("ram=")?.parse::<u32>().ok()) { o.cfg.ram_mb = n.clamp(256, 16384); }
+    }
+    // Packing and unpacking takes time that a device with plenty does not have to spend
+    if o.cfg.ram_mb >= 2048 && !std::env::args().any(|a| a == "--budget") { o.cfg.budget_mb = o.cfg.budget_mb.max(o.cfg.ram_mb / 16); }
     if chosen(&o.data, "safe=1") { disk::SAFE.store(true, std::sync::atomic::Ordering::Relaxed); }
     // (a program may start others)
     let _ = prog::WITH.set({

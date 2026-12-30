@@ -195,10 +195,14 @@ impl Keeper {
         // For seconds already the app has needed more than all of it: a phone would tell it to give back what it only keeps
         // to be quicker. Once a minute, because it has to make all of that again, and sooner if it has taken a lot since.
         // Not while somebody scrolls: apps drop the pictures then that are about to be seen. What moves by itself is a reason to wait only while the app opens: in a feed with videos one always plays.
+        // A device that says it has plenty (Settings, --ram) is not short of it so soon: an app that hears so may close what somebody is looking at. There a quarter of all of it counts, and never more than 1 GB.
         self.least = self.least.min(own);
-        let calm = !busy || watched;
+        let enough = if crate::fw::os::little(vm) { b } else { b.max((vm.ext.fw.ram_mb.min(4096) as u64) << 8) };
+        // Who watches a video would see it end: until it stops there may be some more
+        let film = vm.ext.fw.film != 0 && now < vm.ext.fw.film + 3000 * MS && own < enough * 8;
+        let calm = (!busy || watched) && !film;
         let again = self.told == 0 || now > self.told + 60_000 * MS || now > self.told + 20_000 * MS && own > self.least + (32 << 10);
-        if b == 0 || own < b { self.short = now; } else if calm && again && now > self.short + 3000 * MS {
+        if b == 0 || own < enough { self.short = now; } else if calm && again && now > self.short + 3000 * MS {
             (self.told, self.least) = (now, own);
             vm.log(4, "tinydroid", &format!("memory is short, {} MB: the app is asked to let go of what it keeps", own >> 10));
             tell(vm, "Ltinydroid/Am;", "shortage(Ljava/lang/String;)V", "15");
@@ -320,7 +324,6 @@ impl Machine {
         if let Some(d) = crate::natives::bundle::icu(&mut vm) { crate::uchar::open(d); }
         vm.ext.fw.screen.set(c.w, c.h, c.dpi, if c.rgb565 { crate::gfx::paint::Fmt::Rgb565 } else { crate::gfx::paint::Fmt::Rgba });
         if c.phone.is_some() { let s = &mut vm.ext.fw.screen; (s.phone, s.room, s.form) = (c.phone, Some((c.w, c.h, c.dpi)), c.form); }
-        vm.ext.fw.ram_mb = c.ram_mb;
         vm.ext.fw.cache_dir = c.cache.clone();
         vm.ext.app_uid = 10085;
         let locales = crate::natives::world::spoken(crate::natives::bundle::data(&mut vm), &c.locale);
@@ -333,10 +336,11 @@ impl Machine {
             ("ro.build.version.sdk", "30"), ("ro.build.version.release", "11"), ("ro.build.version.release_or_codename", "11"), ("ro.build.version.codename", "REL"), ("ro.build.version.all_codenames", "REL"), ("ro.build.version.incremental", "1"), ("ro.build.version.security_patch", "2021-10-01"), ("ro.build.version.preview_sdk", "0"), ("ro.build.version.min_supported_target_sdk", "23"),
             ("ro.product.first_api_level", "30"), ("ro.build.id", "TINYDROID"), ("ro.build.display.id", "Tinydroid"), ("ro.build.type", "user"), ("ro.build.tags", "release-keys"), ("ro.build.user", "tinydroid"), ("ro.build.host", "tinydroid"), ("ro.build.date.utc", "1633046400"), ("ro.build.fingerprint", "tinydroid/tinydroid/tinydroid:11/TINYDROID/1:user/release-keys"),
             ("ro.product.brand", "Tinydroid"), ("ro.product.manufacturer", "Tinydroid"), ("ro.product.model", "Tinydroid"), ("ro.product.name", "tinydroid"), ("ro.product.device", "tinydroid"), ("ro.product.board", "tinydroid"), ("ro.board.platform", "tinydroid"), ("ro.hardware", "tinydroid"), ("ro.bootloader", "none"), ("ro.serialno", "unknown"),
-            ("tinydroid.net", if c.net { "true" } else { "false" }), ("ro.product.cpu.abi", "arm64-v8a"), ("ro.product.cpu.abilist", "arm64-v8a"), ("ro.product.cpu.abilist64", "arm64-v8a"), ("ro.product.cpu.abilist32", ""), ("ro.config.low_ram", "true"), ("ro.debuggable", "0"), ("ro.secure", "1"), ("ro.opengles.version", "196608"), ("ro.zygote", "none"),
-            /* what an installer writes goes straight into the file */ ("fw.revocable_fd", "true"), ("dalvik.vm.heapsize", "64m"), ("dalvik.vm.heapgrowthlimit", "64m"), ("persist.sys.timezone", &zone), ("persist.sys.locale", locale), ("tinydroid.locales", &locales), ("tinydroid.hours", match c.hours { Some(true) => "24", Some(false) => "12", None => "" }), ("ro.product.locale", locale), ("sys.boot_completed", "1"), ("dev.bootcomplete", "1"), ("init.svc.bootanim", "stopped"), ("debug.force_rtl", "false"), ("persist.debug.new_insets", "2"), ("persist.sys.strictmode.disable", "true"), ("debug.hwui.render_dirty_regions", "true"),
+            ("tinydroid.net", if c.net { "true" } else { "false" }), ("ro.product.cpu.abi", "arm64-v8a"), ("ro.product.cpu.abilist", "arm64-v8a"), ("ro.product.cpu.abilist64", "arm64-v8a"), ("ro.product.cpu.abilist32", ""), ("ro.debuggable", "0"), ("ro.secure", "1"), ("ro.opengles.version", "196608"), ("ro.zygote", "none"),
+            /* what an installer writes goes straight into the file */ ("fw.revocable_fd", "true"), ("persist.sys.timezone", &zone), ("persist.sys.locale", locale), ("tinydroid.locales", &locales), ("tinydroid.hours", match c.hours { Some(true) => "24", Some(false) => "12", None => "" }), ("ro.product.locale", locale), ("sys.boot_completed", "1"), ("dev.bootcomplete", "1"), ("init.svc.bootanim", "stopped"), ("debug.force_rtl", "false"), ("persist.debug.new_insets", "2"), ("persist.sys.strictmode.disable", "true"), ("debug.hwui.render_dirty_regions", "true"),
         ] { crate::fw::os::set_prop(&mut vm, k, v); }
-        for (k, v) in [("ro.sf.lcd_density", c.dpi.to_string()), ("qemu.sf.lcd_density", c.dpi.to_string())] { crate::fw::os::set_prop(&mut vm, k, &v); }
+        crate::fw::os::tell_ram(&mut vm, c.ram_mb);
+        for (k, v) in [("tinydroid.ram", c.ram_mb.to_string()), ("ro.sf.lcd_density", c.dpi.to_string()), ("qemu.sf.lcd_density", c.dpi.to_string())] { crate::fw::os::set_prop(&mut vm, k, &v); }
         if let Some(mcc) = MCC.split(' ').find(|m| m[..2] == c.sim).map(|m| &m[2..]) {
             // a card of no operator in particular: apps look at the country to tell where they are
             let n = format!("{mcc}99");

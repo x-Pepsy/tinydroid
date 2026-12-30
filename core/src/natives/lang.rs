@@ -495,9 +495,10 @@ pub fn register(n: &mut Nats) {
     n.n("nativeGc", |vm, _| { /* and the next marking goes everywhere */ vm.heap.row = u32::MAX / 2; vm.heap.gc_request = true; Ok(0) });
     n.n("runFinalization0", |_, _| Ok(0));
     // Caches of pictures are made an eighth or a quarter as large as the most memory there may be: so ordinary apps hear what a small phone says
-    // (dalvik.vm.heapgrowthlimit, os.rs). Whoever needs more gets it all the same.
+    // (dalvik.vm.heapgrowthlimit, os.rs). Whoever needs more gets it all the same,
+    // so it is never nearly full: apps look at that now and then, and close what somebody is looking at to make room.
     n.n("freeMemory", |_, _| Ok(4 << 20));
-    n.n("maxMemory", |vm, _| Ok(if vm.ext.fw.game { 512 << 20 } else { (64 << 20).max(vm.heap.used_bytes() as u64 + (8 << 20)) }));
+    n.n("maxMemory", |vm, _| Ok(if vm.ext.fw.game { 512 << 20 } else { (if crate::fw::os::little(vm) { 64 << 20 } else { 256 << 20 }).max(vm.heap.used_bytes() as u64 * 2) }));
     n.n("totalMemory", |vm, _| Ok(vm.heap.used_bytes() as u64 + (4 << 20)));
     n.n("availableProcessors", |vm, _| Ok(crate::fw::os::cores(vm) as u64));
     n.n("nativeLoad", |vm, a| {

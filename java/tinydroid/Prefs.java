@@ -47,6 +47,10 @@ public final class Prefs {
     /** May native code that computes use several processors at the same time? The host reads it when the next app starts. */
     public static boolean many() { return !get("cores", "").equals("1"); }
     public static void many(boolean on) { put("cores", on ? null : "1"); }
+    /** How much memory apps hear that the device has, in MB: many choose by it how good their pictures and videos are. The host reads it when the next app starts. */
+    public static final int[] RAM = { 512, 4096, 8192 };
+    public static int ram() { try { return Integer.parseInt(get("ram", "512")); } catch (NumberFormatException e) { return 512; } }
+    public static void ram(int mb) { put("ram", mb == 512 ? null : "" + mb); }
     /** From the console: "auto", or "1" for one processor only */
     static void many(String v) { many(!v.equals("1")); }
     /** Bytes that were written since the program was started: to the disk, and to files that are only in memory */

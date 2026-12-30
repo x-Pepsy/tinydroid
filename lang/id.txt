@@ -161,6 +161,21 @@ Beberapa inti sekaligus
 Apps that have a lot to compute use up to four cores and are done sooner. Turn this off if an app has problems with it. Applies from the next app you open.
 Aplikasi yang sedang banyak menghitung memakai sampai empat inti, jadi lebih cepat selesai. Matikan kalau sebuah aplikasi jadi bermasalah. Berlaku mulai aplikasi berikutnya yang dibuka.
 
+Memory for apps
+Memori untuk aplikasi
+
+Like a small phone. Apps use the least RAM.
+Seperti ponsel kecil. Aplikasi paling hemat RAM.
+
+Like most phones. Many apps show better pictures and videos, and use more RAM.
+Seperti kebanyakan ponsel. Banyak aplikasi menampilkan gambar dan video yang lebih bagus, dan memakai lebih banyak RAM.
+
+Like a large phone. Apps may keep even more.
+Seperti ponsel kelas atas. Aplikasi boleh menyimpan lebih banyak lagi.
+
+This is what apps are told that the device has. From 4 GB on Tinydroid also spends less time on keeping them small. Applies from the next app you open.
+Sebesar inilah memori perangkat menurut aplikasi. Mulai 4 GB, Tinydroid juga lebih jarang memampatkan memorinya. Berlaku mulai aplikasi berikutnya yang dibuka.
+
 Game graphics (OpenGL)
 Gambar game (OpenGL)
 

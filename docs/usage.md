@@ -114,13 +114,14 @@ The port is open to this computer only, and it does not ask for a key. The shell
 | `--console` | a shell of the device in this terminal |
 | `--fps N` | frame rate for this run |
 | `--game`, `--no-game` | game mode for everything, or for nothing |
+| `--ram MB` | memory that apps hear the device has, for this run (otherwise what Settings → "Memory for apps" says, 512 at first). With `--ram 4096` it no longer counts as a device with little memory: many apps then show better pictures and videos, and need more memory |
 | `--gl gpu`, `cpu`, `auto` | who draws OpenGL |
 | `--landscape` | hold the device lying, for apps that do not mind |
 | `--tv` | a television instead of a phone: 1920x1080 unless `--size` says something else, a remote control (the arrow keys, Enter and Esc) instead of fingers, and the page that an app has for televisions |
 | `--size WxH`, `--dpi N` | another screen, for example `--size 1080x1920 --dpi 480`. With a size it stays like that, whatever [the window](#the-window) does |
 | `--locale id-ID` | another language and country than that of the computer |
 | `--565` | 16-bit colours, which takes less memory |
-| `--budget MB` | above this, pages of files are released and unused memory is packed (50) |
+| `--budget MB` | above this, pages of files are released and unused memory is packed (50; with 2 GB or more for apps a sixteenth of that, 256 for 4 GB) |
 | `--no-pack` | do not pack memory |
 | `--no-jit` | interpret native code instead of translating it |
 | `--safe-writes` | write caches to the disk as well, and wait for the disk when an app asks for it |
