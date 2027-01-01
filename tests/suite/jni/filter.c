@@ -22,6 +22,8 @@ static int put(int nr, u32 what, int flags) {
 }
 /** Is this what the call says? */
 static int says(long nr, int err) { *__errno() = 0; return syscall(nr, 0) == -1 && *__errno() == err; }
+/** Has the image a shell that is a program? That one is held back like any other, and ends when it asks for its group. The one that is built in makes no system calls, so nothing could hold it back. */
+static int shell(void) { int f = open("/system/bin/sh", 0); long n = syscall(62, f, 0, 2); syscall(57, f); return n > 65536; }
 static int status(const char *what) { static char b[4096]; int f = open("/proc/self/status", 0); long k = read(f, b, 4095); close(f); if (k < 0) return 0; b[k] = 0; return !!strstr(b, what); }
 static volatile int seen; static u64 at;
 static void sys(int s, int *i, u64 *u) {
@@ -51,8 +53,7 @@ static int rules(char *me, char **e) {
     OK(pthread_create(&t, 0, heir, 0) == 0 && pthread_join(t, &r) == 0 && r == (void *)1);
     int pid = fork(); if (pid == 0) _exit(says(PARENT, 1234) && syscall(USER, 5) == 777 && put(DUP, ERR(7), 0) == 0 && says(DUP, 7) ? 11 : 1); OK(pid > 0 && waitpid(pid, &st, 0) == pid && st == 11 << 8); f = syscall(DUP, 1); OK(f > 2); close(f);
     pid = fork(); if (pid == 0) { char *v[] = { me, "sisa", 0 }; execve(me, v, e); _exit(1); } OK(waitpid(pid, &st, 0) == pid && st == 9 << 8);
-    // the shell makes no system calls here, so nothing could hold it back
-    pid = fork(); if (pid == 0) { char *v[] = { "sh", "-c", "exit 3", 0 }; execve("/system/bin/sh", v, e); _exit(*__errno()); } OK(waitpid(pid, &st, 0) == pid && st == 13 << 8);
+    pid = fork(); if (pid == 0) { char *v[] = { "sh", "-c", "exit 3", 0 }; execve("/system/bin/sh", v, e); _exit(*__errno()); } OK(waitpid(pid, &st, 0) == pid && st == (shell() ? 31 : 13 << 8));
     // the end: of a child, and of a thread alone
     pid = fork(); if (pid == 0) { put(DUP, KILL, 0); syscall(DUP, 1); _exit(1); } OK(waitpid(pid, &st, 0) == pid && st == 31);
     pid = fork(); if (pid == 0) { u64 m = 1ul << 30; sigprocmask(0, &m, 0); syscall(USER, 5); _exit(1); } OK(waitpid(pid, &st, 0) == pid && st == 31);

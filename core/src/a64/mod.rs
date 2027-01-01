@@ -16,6 +16,7 @@ pub mod jit { pub fn invalidate(_: u64, _: u64) {} pub fn on() -> bool { false }
 pub mod jni;
 pub mod mediandk;
 pub mod ndk;
+pub mod others;
 pub mod own;
 pub mod parts;
 pub mod pict;

@@ -185,15 +185,15 @@ const PAGE: u64 = 4096;
 static FIRST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(4321);
 pub fn first() -> u32 { FIRST.load(std::sync::atomic::Ordering::Relaxed) }
 /// A program begins, in a process of its own: it has the number that whoever has started it knows
-pub fn begin(vm: &mut Vm, pid: u32, of: u32) { FIRST.store(pid, std::sync::atomic::Ordering::Relaxed); let p = vm.proc(); (p.who, p.from) = (Who::default(), of); }
+pub fn begin(vm: &mut Vm, me: &[u64; 7]) { let pid = me[0] as u32; FIRST.store(pid, std::sync::atomic::Ordering::Relaxed); let p = vm.proc(); (p.who, p.from, p.reaper) = (Who { group: me[4] as u32, mask: me[5] as u32, ..Who::default() }, me[1] as u32, me[6] as u32); vm.ext.files.me = pid; }
 /// So long somebody may compute while others could go on, in ns
 const TURN: u64 = 50_000_000;
 /// It can go on at once
 const NOW: u64 = u64::MAX;
 
 #[derive(Clone, Copy)]
-pub struct Who { pub pid: u32, /* whose child, and in which group */ pub of: u32, pub group: u32, /* the program that it has become: it waits for its end */ pub turned: u32, /* since when it is here */ since: u64 }
-impl Default for Who { fn default() -> Who { Who { pid: first(), of: 1, group: first(), turned: 0, since: 0 } } }
+pub struct Who { pub pid: u32, /* whose child, and in which group */ pub of: u32, pub group: u32, /* the program that it has become: it waits for its end */ pub turned: u32, /* since when it is here */ since: u64, pub mask: u32 }
+impl Default for Who { fn default() -> Who { Who { pid: first(), of: 1, group: first(), turned: 0, since: 0, mask: 0o77 } } }
 /// One that is not here
 pub struct Task {
     who: Who, cpu: super::cpu::Cpu, pend: Pend, held: Vec<(u64, Pend)>, mask: u64, old: Option<u64>, late: u64, alt: (u64, u64), /* what for and until when it waits */ wait: (Wait, u64),
@@ -262,7 +262,7 @@ pub fn me(vm: &mut Vm) -> u32 { vm.proc().who.pid }
 /// The group of somebody, 0: of whoever is here
 pub fn group(vm: &mut Vm, pid: u32) -> u32 {
     let p = vm.proc();
-    if pid == 0 || pid == p.who.pid { p.who.group } else if let Some(q) = p.aside.iter().find(|q| q.who.pid == pid) { q.who.group } else { exec::group(vm, pid, 0).unwrap_or(p.who.group) }
+    if pid == 0 || pid == p.who.pid { p.who.group } else if let Some(q) = p.aside.iter().find(|q| q.who.pid == pid) { q.who.group } else { exec::group(vm, pid, 0).or_else(|| Some(vm.ext.files.kids.get(&pid)?.group)).unwrap_or(p.who.group) }
 }
 /// setpgid
 pub fn regroup(vm: &mut Vm, pid: u32, group: u32) {
@@ -274,6 +274,9 @@ pub fn regroup(vm: &mut Vm, pid: u32, group: u32) {
 /// A signal for one that is not here. False: there is none with this number
 pub fn tell(vm: &mut Vm, pid: u32, sig: u32) -> bool { vm.proc().aside.iter_mut().find(|q| q.who.pid == pid).map(|q| q.hears(sig)).is_some() }
 impl Task {
+    /// Who it is, where, and how its system calls are held back
+    pub fn seen(&self) -> (Who, &String, u32) { (self.who, &self.cwd, self.jail.mode() as u32) }
+    pub fn has(&self, fd: usize) -> Option<Fd> { self.fds.get(fd)?.clone() }
     /// (the first of its threads that lets it through)
     fn hears(&mut self, sig: u32) {
         let bit = 1 << (sig - 1);
@@ -354,7 +357,7 @@ fn resume(vm: &mut Vm, c: &mut Ctx, q: Task) -> Areas {
         if open && prot & 2 == 0 { vm.ext.files.fs.mprotect(f, (t - f) as usize, prot); }
     }
     for (f, t) in new { super::jit::invalidate(f, t - f); }
-    (p.who, p.cwd, p.sigs, p.ends) = (Who { since: vm.host.now(), ..q.who }, q.cwd, q.sigs, q.ends);
+    (p.who, p.cwd, p.sigs, p.ends, vm.ext.files.me) = (Who { since: vm.host.now(), ..q.who }, q.cwd, q.sigs, q.ends, q.who.pid);
     (c.cpu, c.pend, c.held, c.sigmask, c.oldmask, c.sigpend, c.altstack) = (q.cpu, q.pend, q.held, q.mask, q.old, q.late, q.alt);
     vm.thread(vm.main_tid).jail = q.jail;
     // whoever waits for a word in memory goes on with that, and everybody else asks once more for what he wants
@@ -382,7 +385,8 @@ pub fn split(vm: &mut Vm, c: &mut Ctx, a: &[u64; 6]) -> NRes {
     (q.seen, q.wake) = (NOW, u64::MAX);
     let p = vm.proc();
     p.aside.push(q);
-    p.who = Who { pid, of: p.who.pid, group: p.who.group, turned: 0, since: vm.host.now() };
+    p.who = Who { pid, of: p.who.pid, turned: 0, since: vm.host.now(), ..p.who };
+    vm.ext.files.me = pid;
     if a[1] != 0 { c.cpu.sp = a[1]; }
     if a[0] & 0x100_0000 != 0 && a[4] != 0 { w32(a[4], pid); }
     c.sigpend = 0;
@@ -413,7 +417,8 @@ pub fn gone(vm: &mut Vm, c: &mut Ctx, code: Option<i32>) -> bool {
     let me = vm.proc().who;
     exec::leave(vm, me.pid);
     vm.proc().timers.leave(me.pid, code.is_none());
-    for q in &mut vm.proc().aside { if q.who.of == me.pid { q.who.of = 1; } }
+    let orphans = vm.proc().reaper.max(1);
+    for q in &mut vm.proc().aside { if q.who.of == me.pid { q.who.of = orphans; } }
     if let Some(k) = code { if me.pid == first() { (vm.proc().code, vm.proc().fell) = (Some(if k < 0 { 128 - k } else { k }), (-k).max(0)); } else if me.of != 1 { exec::over(vm, me.pid, me.of, k); } }
     let p = vm.proc();
     if p.aside.is_empty() { return false; }

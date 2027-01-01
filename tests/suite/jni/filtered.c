@@ -11,6 +11,8 @@ int pthread_create(long *, void *, void *(*)(void *), void *), pthread_join(long
 #define DUP 23
 #define SOCKET 198
 #define ERR(e) (0x50000 | (e))
+/** Has the image a shell that is a program? That one is held back like any other, and ends when it asks for its group. The one that is built in makes no system calls, so nothing could hold it back. */
+static int shell(void) { int f = syscall(56, -100, "/system/bin/sh", 0); long n = syscall(62, f, 0, 2); syscall(57, f); return n > 65536; }
 static int put(int nr, u32 what) { struct ins p[] = { { 0x20, 0, 0, 0 }, { 0x15, 0, 1, nr }, { 6, 0, 0, what }, { 6, 0, 0, 0x7fff0000 } }; struct prog g = { 4, p }; return syscall(277, 1, 0, &g); }
 static int says(long nr, int err) { *__errno() = 0; return syscall(nr, 0) == -1 && *__errno() == err; }
 static void sys(int s, int *i, u64 *u) { u[23] = i[6] == USER && i[1] == 77 ? 777 : 1; }
@@ -25,7 +27,7 @@ static long all(char *me) {
     pid = fork(); if (pid == 0) _exit(says(PARENT, 1234) && syscall(USER) == 777 && put(DUP, ERR(7)) == 0 && says(DUP, 7) ? 11 : 1); OK(pid > 0 && waitpid(pid, &st, 0) == pid && st == 11 << 8); int f = syscall(DUP, 1); OK(f > 2); syscall(57, f);
     pid = fork(); if (pid == 0) { put(DUP, 0x80000000u); syscall(DUP, 1); _exit(1); } OK(waitpid(pid, &st, 0) == pid && st == 31);
     pid = fork(); if (pid == 0) { char *v[] = { me, "sisa", 0 }; execve(me, v, environ); _exit(1); } OK(waitpid(pid, &st, 0) == pid && st == 9 << 8);
-    pid = fork(); if (pid == 0) { char *v[] = { "sh", "-c", "exit 3", 0 }; execve("/system/bin/sh", v, environ); _exit(*__errno()); } OK(waitpid(pid, &st, 0) == pid && st == 13 << 8);
+    pid = fork(); if (pid == 0) { char *v[] = { "sh", "-c", "exit 3", 0 }; execve("/system/bin/sh", v, environ); _exit(*__errno()); } OK(waitpid(pid, &st, 0) == pid && st == (shell() ? 31 : 13 << 8));
     // without sockets nobody asks for a name either
     void *l; OK(put(SOCKET, ERR(13)) == 0 && says(SOCKET, 13) && getaddrinfo("nobody.invalid", 0, 0, &l) == 11);
     sigaction(31, &was, 0); return 0;

@@ -191,13 +191,14 @@ class Native {
         s.test("filters for system calls: an app", () -> {
             System.loadLibrary("filtered"); String prog = s.getApplicationInfo().nativeLibraryDir + "/libfilter.so"; Suite.eq(filters(prog), 0);
             // a thread of Java, what it starts, and nobody else
-            java.util.List<Object> l = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+            java.util.List<Object> l = java.util.Collections.synchronizedList(new java.util.ArrayList<>()); boolean real = new java.io.File("/system/bin/sh").length() > 65536;
             Thread t = new Thread(() -> {
                 try {
                     try { android.system.Os.prctl(9999, 0, 0, 0, 0); } catch (android.system.ErrnoException e) { l.add(e.errno); }
                     l.add(mode()); l.add(giveUp(173, 1234)); l.add(android.system.Os.prctl(38, 1, 0, 0, 0)); l.add(android.system.Os.prctl(39, 0, 0, 0, 0)); l.add(giveUp(173, 1234)); l.add(mode());
                     Thread u = new Thread(() -> l.add(mode())); u.start(); u.join(); l.add(new ProcessBuilder(prog, "sisa").start().waitFor());
-                    try { new ProcessBuilder("sh", "-c", "exit 3").start(); } catch (java.io.IOException e) { l.add(e.getMessage().contains("error=13")); }
+                    // (the real shell, if the image has it, and no other)
+                    try { l.add(new ProcessBuilder("sh", "-c", "((PPID > 0)) && exit 4; exit 3").start().waitFor() == 3 && real); } catch (java.io.IOException e) { l.add(e.getMessage().contains("error=13") && !real); }
                     giveUp(221, 7); try { new ProcessBuilder(prog, "sisa").start(); } catch (java.io.IOException e) { l.add(e.getMessage().contains("error=7")); }
                 } catch (Throwable e) { l.add(e); }
             });

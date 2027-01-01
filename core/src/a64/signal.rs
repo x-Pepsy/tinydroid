@@ -80,6 +80,8 @@ pub fn pending(vm: &mut Vm, c: &mut Ctx) {
 }
 /// Those that nobody wants to hear, one bit each. They stay so for whatever is started
 pub fn deaf(vm: &mut Vm) -> u64 { let of = key(vm, 0); vm.proc().sigs.iter().filter(|s| s.1[0] == 1 && (of + 1..=of + 64).contains(s.0)).fold(0, |m, s| m | 1 << (s.0 - of - 1)) }
+/// Does somebody hold this one back, to fetch it later (sigwait)? Then it is kept, even if nobody has said what to do with it
+pub fn held(vm: &mut Vm, sig: u32) -> bool { let p = vm.proc(); !p.exe.is_empty() && p.ctx.values().any(|c| c.sigmask >> (sig - 1) & 1 != 0) }
 /// Nobody wants to hear this signal from now on: Linux forgets one that is on its way, too.
 pub fn forget(vm: &mut Vm, sig: u32) { for c in vm.proc().ctx.values_mut() { c.sigpend &= !(1 << (sig - 1)); } }
 /// A signal for thread `t` from thread `me`, which runs, or from nobody (0). False if nobody handles it.
@@ -134,7 +136,7 @@ pub fn any(vm: &mut Vm, me: u32, sig: u32) -> u32 {
     let ctx = &vm.proc().ctx;
     if let Some(t) = here.iter().find(|t| ctx.get(t).is_some_and(|c| within(c, 137) && r64(c.cpu.x[0]) & bit != 0)) { return *t; }
     let free = |t: &u32| ctx.get(t).map_or(false, |c| c.sigmask & bit == 0);
-    if free(&me) { me } else if free(&main) { main } else { here.into_iter().find(|t| free(t)).unwrap_or(me) }
+    if free(&me) { me } else if free(&main) { main } else { here.into_iter().find(|t| free(t)).unwrap_or(main) }
 }
 /// sigsuspend: wait with another mask until a handler has run
 pub fn suspend(vm: &mut Vm, c: &mut Ctx, mask: u64) -> NRes {

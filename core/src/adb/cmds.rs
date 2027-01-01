@@ -1,7 +1,7 @@
 //! The programs of a small Linux: what toybox has on a phone, with the options that people and tools use.
 use super::sh::{like, num, Fds, Io, Sh};
 use super::*;
-use crate::vfs::{Stat, S_DIR};
+use crate::vfs::{Stat, S_DIR, S_REG};
 use crate::zone::date;
 
 /// What a process says of itself to itself: here that is the app, and not whoever has the shell
@@ -245,10 +245,14 @@ pub fn find(cx: &Cx, n: &str) -> Option<String> { if cx.app() && exec::hidden(n)
 pub fn names() -> impl Iterator<Item = &'static str> { PROGRAMS.iter().chain(MORE.iter()).copied() }
 
 /// Is there a program with this name in /system/bin? The shell has some of its words there, too.
-pub fn file(cx: &Cx, n: &str) -> bool { !n.is_empty() && (find(cx, n).is_some() || WORDS.contains(&n)) }
+pub fn file(cx: &Cx, n: &str) -> bool { !n.is_empty() && (find(cx, n).is_some() || WORDS.contains(&n) || more(cx, n)) }
+/// One that is not built in, but that the image has among its real programs
+fn more(cx: &Cx, n: &str) -> bool { !n.contains('/') && !names().chain(WORDS).any(|x| x == n) && cx.vm().ext.files.fs.stat(&format!("/system/bin/{n}"), true).is_ok_and(|s| s.mode & 0o170000 == S_REG) }
 const WORDS: [&str; 7] = ["echo", "printf", "test", "[", "true", "false", "pwd"];
 /// What an app finds there
 pub fn tools() -> impl Iterator<Item = &'static str> { names().filter(|n| *n != "umask" && !exec::hidden(n)).chain(WORDS) }
+/// A program of its own, with what this shell hands on
+async fn start(sh: &Sh, p: String, a: Vec<String>, fd: Fds) -> i32 { let env = sh.exported.iter().filter_map(|n| Some(format!("{n}={}", sh.vars.get(n)?))).collect(); sh.cx.0.real.set(!sh.reads); exec::program(&sh.cx, p, sh.cwd.clone(), a, env, fd).await }
 /// Run one command: a word of the shell itself, or a program.
 pub async fn run(sh: &mut Sh, a: Vec<String>, fd: Fds) -> i32 {
     let cx = sh.cx.clone();
@@ -279,9 +283,12 @@ pub async fn run(sh: &mut Sh, a: Vec<String>, fd: Fds) -> i32 {
                 return Box::pin(run(sh, v, fd)).await;
             }
         }
-        return match b { Some(b) if !b.starts_with(b"\x7fELF") && exec::barred(cx, &full) => 126, Some(b) if !b.starts_with(b"\x7fELF") => { let mut s = sh.clone(); s.args = a; let r = s.eval(&String::from_utf8_lossy(&b), fd).await; s.over.unwrap_or(r) } Some(_) => { let env = sh.exported.iter().filter_map(|n| Some(format!("{n}={}", sh.vars.get(n)?))).collect(); cx.0.real.set(!sh.reads); exec::program(cx, p, sh.cwd.clone(), a, env, fd).await } None => { fd.e.write(cx, format!("/system/bin/sh: {full}: inaccessible or not found\n").as_bytes()).await; 127 } };
+        if b.as_ref().is_some_and(|b| !b.starts_with(b"\x7fELF")) { if let Some(f) = exec::real(cx, "sh") { let v = [f.clone(), p].into_iter().chain(a.into_iter().skip(1)).collect(); return start(sh, f, v, fd).await; } }
+        return match b { Some(b) if !b.starts_with(b"\x7fELF") && exec::barred(cx, &full) => 126, Some(b) if !b.starts_with(b"\x7fELF") => { let mut s = sh.clone(); s.args = a; let r = s.eval(&String::from_utf8_lossy(&b), fd).await; s.over.unwrap_or(r) } Some(_) => start(sh, p, a, fd).await, None => { fd.e.write(cx, format!("/system/bin/sh: {full}: inaccessible or not found\n").as_bytes()).await; 127 } };
     }
+    if let Some(f) = exec::real(cx, &name) { return start(sh, f, a, fd).await; }
     if exec::barred(cx, &full) { return 126; }
+    if more(cx, &name) { return start(sh, format!("/system/bin/{name}"), a, fd).await; }
     match name.as_str() {
         // ---- the shell's own words ----
         ":" | "true" | "chcon" | "chown" | "chgrp" | "restorecon" | "sync" | "umask" => 0,

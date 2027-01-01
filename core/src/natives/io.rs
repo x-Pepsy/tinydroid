@@ -627,7 +627,7 @@ pub fn register(n: &mut Nats) {
         if vm.ext.files.gifts.is_empty() { return do_read(vm, "read", fd, p, n, None); }
         let b = unsafe { std::slice::from_raw_parts_mut(p, n as usize) };
         match vm.ext.files.recv(fd, b) {
-            Ok(Some((k, l))) => {
+            Ok(Some(crate::vfs::Got { n: k, fds: l, .. })) => {
                 if !l.is_empty() {
                     let c = vm.boot("Ljava/io/FileDescriptor;");
                     let k = vm.array_of(c);

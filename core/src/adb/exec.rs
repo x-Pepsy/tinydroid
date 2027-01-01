@@ -62,13 +62,15 @@ pub fn barred(cx: &Cx, prog: &str) -> bool {
     if no { cx.vm().log(5, "seccomp", &format!("{prog} is built in, and a filter for system calls could not hold it back: it does not start")); }
     no
 }
+/// The program that the image has for such a one, if it has any: that makes system calls like all others
+pub fn real(cx: &Cx, prog: &str) -> Option<String> { if cx.0.jail.borrow().open() { return None; } crate::a64::proc::real_tool(cx.vm(), prog.rsplit('/').next().unwrap_or("")).map(|f| f.into()) }
 /// Can this be started? An error number if not.
 fn there(cx: &Cx, prog: &str, cwd: &str) -> Result<(), i32> {
     let n = prog.rsplit('/').next().unwrap_or("");
     let known = !hidden(n) && cmds::file(cx, n);
-    let ours = || if barred(cx, prog) { Err(13) } else { Ok(()) };
-    if !prog.contains('/') { return if known { ours() } else { Err(2) }; }
-    if known && ["/system/bin/", "/vendor/bin/", "/bin/"].iter().any(|d| prog.strip_prefix(d) == Some(n)) { return ours(); }
+    let ours = |by: &str| if real(cx, by).is_none() && barred(cx, prog) { Err(13) } else { Ok(()) };
+    if !prog.contains('/') { return if known { ours(n) } else { Err(2) }; }
+    if known && ["/system/bin/", "/vendor/bin/", "/bin/"].iter().any(|d| prog.strip_prefix(d) == Some(n)) { return ours(n); }
     let p = crate::vfs::norm(&if prog.starts_with('/') { prog.into() } else { format!("{cwd}/{prog}") });
     cmds::stat(cx, &p, true)?;
     // scripts are read by the shell, programs get a process of their own
@@ -77,7 +79,7 @@ fn there(cx: &Cx, prog: &str, cwd: &str) -> Result<(), i32> {
     let mut b = [0u8; 20];
     let r = f.read(fd, &mut b, Some(0), &mut |_| {});
     let _ = f.close(fd);
-    match r { Ok(Some(n)) if n > 1 && &b[..2] == b"#!" => ours(), Ok(Some(20)) if &b[..5] == b"\x7fELF\x02" && b[18] == 183 => Ok(()), Ok(Some(_)) if &b[..4] == b"\x7fELF" => Err(8), _ => Err(13) }
+    match r { Ok(Some(n)) if n > 1 && &b[..2] == b"#!" => ours("sh"), Ok(Some(20)) if &b[..5] == b"\x7fELF\x02" && b[18] == 183 => Ok(()), Ok(Some(_)) if &b[..4] == b"\x7fELF" => Err(8), _ => Err(13) }
 }
 /// A file or a pipe that somebody else has open, too. Where writing goes on is the same for both, and a pipe has one reader or writer then, not two: its other side sees
 /// the end although a shell keeps for itself what it hands to a program. It is closed when the last one lets it go.
@@ -141,12 +143,20 @@ pub fn launch(vm: &mut Vm, who: crate::a64::child::Who, argv: Vec<String>, env: 
     cx.0.loose.set(true);
     *cx.0.own.borrow_mut() = Some(VecDeque::new());
     let tty = f.iter().flatten().chain(more.iter().map(|x| &x.1)).find_map(|f| f.borrow().tty().filter(|e| !e.master).map(|e| e.p.clone()));
-    for (n, x) in more.iter().take(16) {
+    cx.0.left.set((who.mask, vm.proc().reaper));
+    for (n, x) in &more {
         let same = |y: &Fd| Rc::ptr_eq(x, y);
         let twin = f.iter().position(|y| y.as_ref().is_some_and(same)).map(|i| i as i32).or_else(|| more.iter().find(|y| same(&y.1)).map(|y| y.0).filter(|y| y != n));
-        let k = match &x.borrow().kind { _ if twin.is_some() => "", FKind::Pty(e) if !e.master => "t", FKind::Chan(Some(_), None) => "r", FKind::Chan(None, _) => "w", FKind::Chan(..) => "b", FKind::File(_) | FKind::Mem(_) | FKind::Null => ["r", "w", "b", "b"][x.borrow().flags as usize & 3], _ => continue };
+        if let Some(t) = twin { cx.0.words.borrow_mut().push(format!("{n} {t}")); continue; }
+        match &*x.borrow() {
+            f @ OpenFile { kind: FKind::Chan(Some(i), Some(o)), .. } if f.whole() => { cx.0.lines.borrow_mut().push((*n, f.flags, f.path.clone(), i.clone(), o.clone())); continue; }
+            OpenFile { kind: FKind::Dir, flags, path, .. } => { cx.0.words.borrow_mut().push(format!("{n} d {flags} {path}")); continue; }
+            _ => {}
+        }
+        if cx.0.more.borrow().len() == 16 { continue; }
+        let k = match &x.borrow().kind { FKind::Pty(e) if !e.master => "t", FKind::Chan(Some(_), None) => "r", FKind::Chan(None, _) => "w", FKind::Chan(..) => "b", FKind::File(_) | FKind::Mem(_) | FKind::Null => ["r", "w", "b", "b"][x.borrow().flags as usize & 3], _ => continue };
         let io = if matches!(k, "r" | "w" | "b") { io_of(vm, x, k == "w") } else { Io::Null };
-        cx.0.more.borrow_mut().push((twin.map_or(format!("{n} {k}"), |t| format!("{n} {t}")), io));
+        cx.0.more.borrow_mut().push((format!("{n} {k}"), io));
     }
     // (the keys are for somebody else)
     let quiet = tty.is_some() && f[0].as_ref().is_none_or(|f| f.borrow().tty().is_none());
@@ -173,6 +183,12 @@ pub fn launch(vm: &mut Vm, who: crate::a64::child::Who, argv: Vec<String>, env: 
 }
 /// Does one of them still run?
 pub fn working(vm: &Vm) -> bool { vm.ext.adb.as_ref().is_some_and(|s| s.jobs.iter().any(|p| p.job.is_some())) }
+/// The job that a process belongs to which is somewhere further down (`vfs::Kid`)
+fn far(vm: &mut Vm, pid: u32) -> Option<Cx> { let by = vm.ext.files.kids.get(&pid)?.by; vm.ext.adb.as_ref()?.jobs.iter().find(|p| p.job.is_some() && p.cx.id() == by).map(|p| p.cx.clone()) }
+/// What such a process has in /proc under this name goes into the queue, as the file of a message. False: there is none
+pub fn want(vm: &mut Vm, pid: u32, name: String, to: crate::vfs::Queue) -> bool { far(vm, pid).map(|cx| cx.0.wants.borrow_mut().push((pid, name, to))).is_some() }
+/// Is there a job with this number that is not over?
+pub fn runs(vm: &mut Vm, pid: u32) -> bool { vm.ext.adb.as_ref().is_some_and(|s| s.jobs.iter().any(|p| p.job.is_some() && (p.pid == pid || p.cx.0.pid.get().0 == pid))) }
 /// The group of one of them, and setpgid for it if there is a new one
 pub fn group(vm: &mut Vm, pid: u32, new: u32) -> Option<u32> { let p = vm.ext.adb.as_ref()?.jobs.iter().find(|p| p.native && p.pid == pid)?; if new != 0 { p.cx.0.group.set(new); } Some(p.cx.0.group.get()) }
 /// This one goes on under the number of somebody who was there before
@@ -200,8 +216,23 @@ pub fn ended(vm: &mut Vm, who: i32, keep: bool) -> Option<Option<(u32, i32)>> {
     if !keep { l.remove(i); }
     Some(Some(r))
 }
-/// kill(2) for a program that the app has started, or for all that belong to it. None: it is none of these.
+/// kill(2) for a program that the app has started, for all that belong to it, or for processes further down. None: it is none of these.
 pub fn kill(vm: &mut Vm, who: i32, sig: i32) -> Option<i64> {
+    let near = direct(vm, who, sig);
+    let group = if who == 0 { vm.proc().who.group } else { who.unsigned_abs() };
+    if who == -1 || group == 0 { return near; }
+    let v: Vec<u32> = vm.ext.files.kids.iter().filter(|(p, k)| k.by != 0 && if who > 0 { **p == group } else { k.group == group }).map(|x| *x.0).collect();
+    let mut any = near.is_some();
+    for pid in v {
+        // (the program of a job itself has heard it)
+        if vm.ext.adb.as_ref().is_some_and(|s| s.jobs.iter().any(|p| p.cx.0.pid.get().0 == pid && (p.pid == pid || p.cx.0.real.get()))) && near.is_some() { continue; }
+        let Some(cx) = far(vm, pid) else { continue };
+        any = true;
+        if (1..65).contains(&sig) { cx.0.struck.borrow_mut().push((pid, sig as u8)); }
+    }
+    any.then_some(0)
+}
+fn direct(vm: &mut Vm, who: i32, sig: i32) -> Option<i64> {
     let own = if who == 0 && !vm.proc().exe.is_empty() { vm.proc().who.group } else { who.unsigned_abs() };
     let l = &mut vm.ext.adb.as_mut()?.jobs;
     let (mut any, mut hit) = (false, vec![]);
@@ -223,7 +254,7 @@ fn bell(vm: &mut Vm, me: u32, of: u32, realm: u16) {
     if crate::a64::child::tell(vm, of, CHLD) || of != crate::a64::child::me(vm) { return; }
     // (whoever had the last turn may belong to another one)
     let Some(main) = vm.main_of(realm) else { return };
-    if vm.cur.is_null() || !vm.proc().sigs.get(&crate::a64::signal::at(realm, CHLD)).is_some_and(|h| h[0] > 1) { return; }
+    if vm.cur.is_null() || !vm.proc().sigs.get(&crate::a64::signal::at(realm, CHLD)).is_some_and(|h| h[0] > 1) && !crate::a64::signal::held(vm, CHLD) { return; }
     let to = crate::a64::signal::any(vm, main, CHLD);
     crate::a64::signal::send(vm, me, to, CHLD);
 }
@@ -319,15 +350,22 @@ async fn serve(cx: Cx, path: String, cwd: String, args: Vec<String>, env: Vec<St
     let tty = t.as_ref().map_or(String::new(), |t| t.p.describe(on));
     let mut size = t.as_ref().map(|t| t.p.size.get());
     // (what it says and what it complains about stay in their order if both go to the same place)
-    let far = more.iter().map(|x| x.0.clone()).chain(fd.o.same(&fd.e).then(|| "2 1".into())).collect();
+    let mut far: Vec<String> = more.iter().map(|x| x.0.clone()).collect();
     // (one of several that a script starts has a number that nobody else knows)
     let (pid, of) = match cx.0.pid.get() { (0, _) => (number(cx.vm()), crate::a64::child::first()), (p, _) if !cx.0.real.get() => (number(cx.vm()), p), p => p };
     let (held, deaf) = cx.0.mask.get();
     // the servers that the device has are there for it, too, and the other way round
-    let mut kin = super::kin::Kin::default();
+    let mut kin = super::kin::Kin::parent(cx.id());
     let open = kin.say(&mut cx.vm().ext.files, false).map_or(String::new(), |b| String::from_utf8_lossy(&b).into_owned());
-    let p = crate::vm::Program { me: [pid as u64, of as u64, held, deaf], path, cwd, who, tty, more: far, args, env, names, libs, open, jail: cx.0.jail.borrow().text() };
-    let r = match cx.vm().host.launch(&p) { Ok(r) => r, Err(e) => { fd.e.write(cx, format!("/system/bin/sh: {}: {}\n", p.path, strerror(e)).as_bytes()).await; code.set(Some(126)); return; } };
+    for (n, flags, path, i, o) in cx.0.lines.take() { far.push(format!("{n} m {} {flags} {path}", kin.lend(Some(i), Some(o)))); }
+    far.extend(cx.0.words.take());
+    far.extend(fd.o.same(&fd.e).then(|| "2 1".into()));
+    // (it is known before it says anything, and its first word about itself takes the place of this)
+    let group = if cx.0.real.get() { cx.0.group.get() } else { pid };
+    let kid = crate::vfs::Kid { of, group, tty: t.is_some(), mask: cx.0.left.get().0, jail: cx.0.jail.borrow().mode() as u32, cwd: cwd.clone(), exe: path.clone(), line: args.clone(), by: 0 };
+    kin.hear(&mut cx.vm().ext.files, &[&b"k"[..], &pid.to_le_bytes(), kid.text().as_bytes()].concat());
+    let p = crate::vm::Program { me: [pid as u64, of as u64, held, deaf, group as u64, cx.0.left.get().0 as u64, cx.0.left.get().1 as u64], path, cwd, who, tty, more: far, args, env, names, libs, open, jail: cx.0.jail.borrow().text() };
+    let r = match cx.vm().host.launch(&p) { Ok(r) => r, Err(e) => { kin.over(&mut cx.vm().ext.files); fd.e.write(cx, format!("/system/bin/sh: {}: {}\n", p.path, strerror(e)).as_bytes()).await; code.set(Some(126)); return; } };
     let r = RefCell::new(r);
     // (and a piece that it had no room for)
     let kin = RefCell::new((kin, None));
@@ -398,6 +436,8 @@ async fn serve(cx: Cx, path: String, cwd: String, args: Vec<String>, env: Vec<St
         if o.as_mut().is_some_and(|f| f.as_mut().poll(w).is_ready()) { o = None; }
         if e.as_mut().is_some_and(|f| f.as_mut().poll(w).is_ready()) { e = None; }
         let (k, held) = &mut *kin.borrow_mut();
+        for (pid, sig) in cx.0.struck.take() { k.strike(pid, sig); }
+        for (pid, name, q) in cx.0.wants.take() { k.want(pid, &name, q); }
         while let Some(b) = held.take().or_else(|| k.say(&mut cx.vm().ext.files, false)) { if !r.borrow_mut().tell(7, &b) { *held = Some(b); break; } cx.moved(); }
         // (these wait for what `out` has heard)
         if input.as_mut().is_some_and(|f| f.as_mut().poll(w).is_ready()) { input = None; }
@@ -408,6 +448,7 @@ async fn serve(cx: Cx, path: String, cwd: String, args: Vec<String>, env: Vec<St
         if o.is_none() && e.is_none() { std::task::Poll::Ready(()) } else { std::task::Poll::Pending }
     }).await;
     cx.vm().ext.files.fs.links();
+    kin.borrow_mut().0.over(&mut cx.vm().ext.files);
     for _ in 0..1000 { if let Some(c) = r.borrow_mut().code() { if c > 127 { cx.vm().log(5, "exec", &format!("{} ended with {c}", p.path)); } code.set(code.get().or(Some(c))); return; } cx.sleep(2_000_000).await; }
 }
 /// All that apps have started ends here: another one is about to take the place of this one.

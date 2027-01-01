@@ -28,6 +28,7 @@ pub const O_EXCL: i32 = 0o200;
 pub const O_TRUNC: i32 = 0o1000;
 pub const O_APPEND: i32 = 0o2000;
 pub const O_NONBLOCK: i32 = 0o4000;
+pub const O_PATH: i32 = 0o10000000;
 
 pub const S_DIR: u32 = 0o040000;
 pub const S_REG: u32 = 0o100000;
@@ -646,6 +647,30 @@ pub enum FKind {
     /// An end of a terminal
     Pty(crate::pty::End),
     Mem(Rc<Mem>),
+    /// A socket (0) or one of inotify (1) that another process has: what comes from there, and what goes there. Each message is something to be done with it, and the answer is a number (a64/favour.rs)
+    There(Queue, Queue, u8),
+    /// Only the name of something that is no folder, with nothing done to it (O_PATH): what it was then, and where it leads to if it is a link
+    Place(Stat, Option<String>),
+}
+/// One that another process wants something done with: what it asks for, and what it hears
+pub struct Served { pub f: Option<Fd>, pub asks: Queue, pub says: Queue, /* and what takes time */ pub late: Option<Vec<u8>> }
+/// A process that somebody from here has started, or a child here: whose child, its group, whether it has a terminal, its umask, its filters for system calls, its folder, its program and the words that it was started with.
+/// `by`: the job that it belongs to (adb/exec.rs), 0: it is here
+#[derive(Clone, Default)]
+pub struct Kid { pub of: u32, pub group: u32, pub tty: bool, pub mask: u32, pub jail: u32, pub cwd: String, pub exe: String, pub line: Vec<String>, pub by: usize }
+impl Kid {
+    pub fn text(&self) -> String {
+        let mut s = format!("{} {} {} {} {}\0{}\0{}", self.of, self.group, self.tty as u8, self.mask, self.jail, self.cwd, self.exe);
+        // (it has to fit into one piece of `adb::kin`)
+        for w in &self.line { if s.len() + w.len() > 11 << 10 { break; } s.push('\0'); s += w; }
+        s
+    }
+    pub fn read(s: &str) -> Option<Kid> {
+        let mut w = s.split('\0');
+        let mut n = w.next()?.split(' ').map(|x| x.parse::<u32>().ok());
+        let mut n = || n.next()?;
+        Some(Kid { of: n()?, group: n()?, tty: n()? != 0, mask: n()?, jail: n()?, cwd: w.next()?.into(), exe: w.next()?.into(), line: w.map(|x| x.to_string()).collect(), by: 0 })
+    }
 }
 /// Shared memory. It lies in a file without a name, `h`, and what may be done with it is said here. `dev`: it comes from /dev/ashmem and has rights, `prot`, that can only become
 /// fewer; else it comes from memfd_create and has seals.
@@ -699,6 +724,8 @@ impl OpenFile {
     pub fn room(&self) -> bool { match &self.kind { FKind::Chan(_, Some(q)) => Rc::strong_count(q) == 1 || q.borrow().len() < full(), FKind::Pty(e) => e.room(), _ => true } }
     pub fn tty(&self) -> Option<&crate::pty::End> { if let FKind::Pty(e) = &self.kind { Some(e) } else { None } }
     pub fn patient(&self) -> bool { self.flags & O_NONBLOCK == 0 }
+    /// Do its messages stay whole?
+    pub fn whole(&self) -> bool { matches!(self.kind, FKind::Chan(..)) && self.path.starts_with(WHOLE) }
     /// May it be mapped like that? Then the file of the storage behind it. What may only be read is not written by way of memory that others see
     pub fn place(&self, fs: &mut dyn Fs, prot: i32, shared: bool, len: u64) -> Result<u32, i32> {
         let write = shared && prot & 2 != 0;
@@ -732,16 +759,23 @@ impl Trail {
     pub fn take(&mut self) -> Vec<String> { std::mem::take(&mut self.0).into() }
 }
 fn told(p: &str) -> bool { !["/system/", "/apex/", "/proc/", "/sys/", "/dev/"].iter().any(|x| p.starts_with(x)) }
-/// Open files that travel with a message through a local connection: which queue, how many bytes are before the message, how long it is
-pub struct Gift { of: std::rc::Weak<RefCell<VecDeque<u8>>>, ahead: usize, len: usize, fds: Vec<Fd> }
-pub struct Files { /* how many files without a name there were */ mems: u64, /* who opens something now, and what others than the app have open (realm.rs) */ pub realm: u16, own: Vec<(i32, u16)>, /* how often something has happened to them that others may have waited for */ pub news: u64, /* inputs that another process has to fetch (host/src/prog.rs) */ pub far: Vec<Far>, flocks: Vec<(u64, std::rc::Weak<RefCell<OpenFile>>, bool)>, ptys: Vec<std::rc::Weak<crate::pty::Pty>>, pub gifts: Vec<Gift>, /* connections of the machine that nobody has any more: `wake_io` ends them */ pub lost: Vec<i32>, /* what jobs of the shell have let go (adb/exec.rs) */ pub left: Rc<RefCell<Vec<Fd>>>, given: Option<Vec<Fd>>, pub options: Vec<(std::rc::Weak<RefCell<OpenFile>>, i32, i32, u64)>, /* the thread that opens next, if it can come back (`Fs::patience`) */ pub patient: Option<u32>, pub trail: Trail, pub fs: Box<dyn Fs>, pub fds: Vec<Option<Fd>>, pub synth: BTreeMap<String, Rc<Vec<u8>>>, pub lazy: BTreeMap<String, Lazy>, pub now: u64, /* something was written to one of ours: who waits for it has to look */ pub stirred: bool, /* what happens to files */ pub watch: Rc<Watch>, pipes: BTreeMap<u64, Pipe>, unix: BTreeMap<Vec<u8>, std::rc::Weak<Door>>, /* who listens to which port, and where to look for the next free one */ ports: BTreeMap<At, std::rc::Weak<Door>>, pub port: u16 }
+/// A message in a local connection that is more than bytes, because open files travel with it or because it stays whole: which queue, how many bytes are before it, how long it is, and the
+/// process that has sent it
+pub struct Gift { of: std::rc::Weak<RefCell<VecDeque<u8>>>, ahead: usize, len: usize, fds: Vec<Fd>, from: u32 }
+/// What somebody gets out of a local connection: how many bytes, the open files with them, who has sent them if that is known, and whether a part of the message was lost for want of room
+pub struct Got { pub n: usize, pub fds: Vec<Fd>, pub from: Option<u32>, pub cut: bool }
+/// The `path` of a local connection whose messages stay whole (SOCK_SEQPACKET and SOCK_DGRAM of socketpair) begins with this, and its type follows. One without any bytes does not arrive.
+pub const WHOLE: &str = "whole ";
+/// A flag of such a descriptor beside those of Linux: it wants to know who sends (SO_PASSCRED)
+pub const NAMED: i32 = 1 << 30;
+pub struct Files { /* the number of whoever is here (a64/child.rs), for the messages that he sends */ pub me: u32, /* the processes that are known here besides, and how often that has changed */ pub kids: BTreeMap<u32, Kid>, pub met: u64, /* signals for them from another process, and what it wants: which process has it, the name below it in /proc, and where it goes (adb/kin.rs) */ pub struck: Vec<(u32, u8)>, pub wanted: Vec<(u32, String, Queue)>, pub served: Vec<Served>, /* threads that wait for such a file: (thread, process, name), and where it comes */ pub hopes: Vec<((u32, u32, String), Queue)>, /* how many files without a name there were */ mems: u64, /* who opens something now, and what others than the app have open (realm.rs) */ pub realm: u16, own: Vec<(i32, u16)>, /* how often something has happened to them that others may have waited for */ pub news: u64, /* inputs that another process has to fetch (host/src/prog.rs) */ pub far: Vec<Far>, flocks: Vec<(u64, std::rc::Weak<RefCell<OpenFile>>, bool)>, ptys: Vec<std::rc::Weak<crate::pty::Pty>>, pub gifts: Vec<Gift>, /* connections of the machine that nobody has any more: `wake_io` ends them */ pub lost: Vec<i32>, /* what jobs of the shell have let go (adb/exec.rs) */ pub left: Rc<RefCell<Vec<Fd>>>, given: Option<Vec<Fd>>, pub options: Vec<(std::rc::Weak<RefCell<OpenFile>>, i32, i32, u64)>, /* the thread that opens next, if it can come back (`Fs::patience`) */ pub patient: Option<u32>, pub trail: Trail, pub fs: Box<dyn Fs>, pub fds: Vec<Option<Fd>>, pub synth: BTreeMap<String, Rc<Vec<u8>>>, pub lazy: BTreeMap<String, Lazy>, pub now: u64, /* something was written to one of ours: who waits for it has to look */ pub stirred: bool, /* what happens to files */ pub watch: Rc<Watch>, pipes: BTreeMap<u64, Pipe>, unix: BTreeMap<Vec<u8>, std::rc::Weak<Door>>, /* who listens to which port, and where to look for the next free one */ ports: BTreeMap<At, std::rc::Weak<Door>>, pub port: u16 }
 /// `want`: somebody has found it empty; `asked`: that is known where it comes from
 pub struct Far { pub kind: u8, pub q: Queue, pub want: std::cell::Cell<bool>, pub asked: bool }
 impl Default for Files { fn default() -> Files { Files::new(Box::new(MemFs::new())) } }
 impl Files {
     pub fn new(fs: Box<dyn Fs>) -> Files {
         let mk = |k| Some(Rc::new(RefCell::new(OpenFile { kind: k, pos: 0, flags: 2, path: String::new() })));
-        Files { mems: 0, news: 0, realm: 0, own: vec![], far: vec![], flocks: vec![], ptys: vec![], gifts: vec![], lost: vec![], left: Default::default(), given: None, options: vec![], patient: None, trail: Trail::default(), fs, fds: vec![mk(FKind::Null), mk(FKind::Log(4)), mk(FKind::Log(5))], synth: BTreeMap::new(), lazy: BTreeMap::new(), now: 0, stirred: false, watch: Default::default(), pipes: BTreeMap::new(), unix: BTreeMap::new(), ports: BTreeMap::new(), port: 0 }
+        Files { me: 4321, kids: BTreeMap::new(), met: 0, struck: vec![], wanted: vec![], served: vec![], hopes: vec![], mems: 0, news: 0, realm: 0, own: vec![], far: vec![], flocks: vec![], ptys: vec![], gifts: vec![], lost: vec![], left: Default::default(), given: None, options: vec![], patient: None, trail: Trail::default(), fs, fds: vec![mk(FKind::Null), mk(FKind::Log(4)), mk(FKind::Log(5))], synth: BTreeMap::new(), lazy: BTreeMap::new(), now: 0, stirred: false, watch: Default::default(), pipes: BTreeMap::new(), unix: BTreeMap::new(), ports: BTreeMap::new(), port: 0 }
     }
     // ---- inotify ----
     pub fn ear(&mut self, flags: i32) -> i32 { let e = self.watch.ear(); self.add(OpenFile { kind: FKind::Ear(e), pos: 0, flags, path: String::new() }) }
@@ -896,6 +930,10 @@ impl Files {
     pub fn over() -> Fd { Rc::new(RefCell::new(OpenFile { kind: FKind::Chan(Some(Default::default()), None), pos: 0, flags: 2, path: String::new() })) }
     /// Those that somebody of this realm has opened and nobody has closed
     pub fn of(&self, realm: u16) -> Vec<i32> { self.own.iter().filter(|x| x.1 == realm).map(|x| x.0).collect() }
+    /// The same file once more, for who has no number for it yet
+    pub fn once_more(&mut self, path: &str, flags: i32) -> Result<Fd, i32> { let fd = self.open(path, flags, 0)?; self.lift(fd).ok_or(EBADF) }
+    /// This number is free again, and what was open under it stays so
+    pub fn lift(&mut self, fd: i32) -> Option<Fd> { if !self.own.is_empty() { self.own.retain(|x| x.0 != fd); } self.fds.get_mut(fd as usize)?.take() }
     pub fn add(&mut self, f: OpenFile) -> i32 { self.add_fd(Rc::new(RefCell::new(f))) }
     pub fn add_fd(&mut self, f: Fd) -> i32 { self.add_from(f, 0) }
     /// It gets the first free number from there on: a shell keeps what it puts aside at 10 and above, out of the way of its scripts.
@@ -1049,7 +1087,7 @@ impl Files {
     pub fn behind(&self, p: &str) -> Option<String> {
         let f = self.get(numbered(p)?).ok()?;
         let s = f.borrow().path.clone();
-        if s.is_empty() { None } else { Some(s) }
+        if s.starts_with('/') { Some(s) } else { None }
     }
     // ---- pipes with a name ----
     /// Is this file a pipe or a local socket? Then what `stat` says of it, else 0.
@@ -1161,19 +1199,39 @@ impl Files {
         let q = match &self.get(fd)?.borrow().kind { FKind::Chan(_, Some(q)) => q.clone(), _ => return Err(EINVAL) };
         let ahead = q.borrow().len();
         let n = self.put(fd, b, None, false)?;
-        if n > 0 && !fds.is_empty() { self.stale(); self.gifts.push(Gift { of: Rc::downgrade(&q), ahead, len: n, fds }); }
+        if n > 0 && !fds.is_empty() {
+            // (one that stays whole is noted already)
+            match self.gifts.last_mut().filter(|g| g.of.ptr_eq(&Rc::downgrade(&q)) && g.ahead == ahead) { Some(g) => g.fds = fds, None => { self.stale(); self.gifts.push(Gift { of: Rc::downgrade(&q), ahead, len: n, fds, from: self.me }); } }
+        }
         Ok(n)
     }
     /// Reads from one, and what comes with it. It ends with the message that has files.
-    pub fn recv(&mut self, fd: i32, b: &mut [u8]) -> Result<Option<(usize, Vec<Fd>)>, i32> {
-        let q = match &self.get(fd)?.borrow().kind { FKind::Chan(Some(q), _) => Rc::downgrade(q), _ => std::rc::Weak::new() };
-        let n = self.gifts.iter().find(|g| g.of.ptr_eq(&q) && q.strong_count() > 0).map_or(usize::MAX, |g| g.ahead + g.len);
-        let m = b.len().min(n);
+    pub fn recv(&mut self, fd: i32, b: &mut [u8]) -> Result<Option<Got>, i32> {
+        let (q, whole) = match &*self.get(fd)?.borrow() { f @ OpenFile { kind: FKind::Chan(Some(q), _), .. } => (Rc::downgrade(q), f.whole()), _ => (std::rc::Weak::new(), false) };
+        let next = self.next(&q);
+        let m = if whole { b.len() } else { b.len().min(next.map_or(usize::MAX, |g| g.ahead + g.len)) };
+        let (from, cut) = next.filter(|g| g.ahead == 0).map_or((None, false), |g| (Some(g.from), whole && g.len > b.len()));
         self.given = Some(vec![]);
         let r = self.read(fd, &mut b[..m], None, &mut |_| {});
-        let l = self.given.take().unwrap_or_default();
-        Ok(r?.map(|n| (n, l)))
+        let fds = self.given.take().unwrap_or_default();
+        Ok(r?.map(|n| Got { n, fds, from: from.filter(|_| n > 0), cut }))
     }
+    /// The first message in this queue that is more than bytes
+    fn next(&self, q: &std::rc::Weak<RefCell<VecDeque<u8>>>) -> Option<&Gift> { self.gifts.iter().find(|g| g.of.ptr_eq(q) && q.strong_count() > 0) }
+    /// For who hands on what is in a queue to another process: how many bytes may go as they are, and if it is a message that is next, all of it, its files and who has sent it
+    pub fn parcel(&mut self, q: &Queue) -> Result<usize, (Vec<u8>, Vec<Fd>, u32)> {
+        let w = Rc::downgrade(q);
+        let Some((ahead, len, from)) = self.next(&w).map(|g| (g.ahead, g.len, g.from)) else { return Ok(usize::MAX) };
+        if ahead > 0 { return Ok(ahead); }
+        let b: Vec<u8> = q.borrow_mut().drain(..len).collect();
+        self.given = Some(vec![]);
+        self.passed(&w, len);
+        Err((b, self.given.take().unwrap_or_default(), from))
+    }
+    /// So many bytes have gone as they are
+    pub fn sent(&mut self, q: &Queue, n: usize) { if !self.gifts.is_empty() { self.passed(&Rc::downgrade(q), n); } }
+    /// A message that comes from another process
+    pub fn deliver(&mut self, q: &Queue, b: &[u8], fds: Vec<Fd>, from: u32) { let ahead = q.borrow().len(); q.borrow_mut().extend(b); self.gifts.push(Gift { of: Rc::downgrade(q), ahead, len: b.len(), fds, from }); self.stirred = true; }
     /// So many bytes have left the queue: files with a message that has begun are for `recv`, and closed if somebody just reads.
     fn passed(&mut self, q: &std::rc::Weak<RefCell<VecDeque<u8>>>, n: usize) {
         let mut i = 0;
@@ -1205,14 +1263,18 @@ impl Files {
             FKind::Bytes(d) => { let s = (pos as usize).min(d.len()); let k = b.len().min(d.len() - s); b[..k].copy_from_slice(&d[s..s + k]); k }
             FKind::Chan(Some(q), _) => {
                 if q.borrow().is_empty() { let eof = Rc::strong_count(q) == 1; if !eof { self.dry(q); } return Ok(eof.then_some(0)); }
+                // (of one that stays whole, what there is no room for is gone)
+                let all = if f.path.starts_with(WHOLE) { let w = Rc::downgrade(q); self.gifts.iter().find(|g| g.of.ptr_eq(&w)).filter(|g| g.ahead == 0).map(|g| g.len) } else { None };
                 let mut q = q.borrow_mut();
-                let k = b.len().min(q.len());
+                let k = b.len().min(all.unwrap_or(q.len()));
                 let was = q.len() >= full();
                 for x in b[..k].iter_mut() { *x = q.pop_front().unwrap(); }
+                let all = all.unwrap_or(k);
+                q.drain(..all - k);
                 // who waits for room has to look
                 if was && q.len() < full() { self.stirred = true; }
                 drop(q);
-                if let (false, FKind::Chan(Some(q), _)) = (self.gifts.is_empty(), &f.kind) { let q = Rc::downgrade(q); self.passed(&q, k); }
+                if let (false, FKind::Chan(Some(q), _)) = (self.gifts.is_empty(), &f.kind) { let q = Rc::downgrade(q); self.passed(&q, all); }
                 return Ok(Some(k));
             }
             FKind::Event(v) => {
@@ -1273,10 +1335,12 @@ impl Files {
             FKind::Chan(_, Some(q)) => {
                 // for an epoll that looks for edges a refusal is news, too
                 f.pos += 1 << 32;
+                let (of, one) = (Rc::downgrade(q), f.path.starts_with(WHOLE));
                 let mut q = q.borrow_mut();
                 if q.len() >= full() { return Err(EAGAIN); }
                 // who is ready to wait gets rid of all at once, others of what there is room for; a little is never cut in two
-                let k = if f.flags & O_NONBLOCK != 0 && !whole { b.len().min((full() - q.len()).max(4096)) } else { b.len() };
+                let k = if f.flags & O_NONBLOCK != 0 && !whole && !one { b.len().min((full() - q.len()).max(4096)) } else { b.len() };
+                if one && k > 0 { self.gifts.retain(|g| g.of.strong_count() > 0 || !g.fds.is_empty()); self.gifts.push(Gift { of, ahead: q.len(), len: k, fds: vec![], from: self.me }); }
                 q.extend(&b[..k]);
                 self.stirred = true;
                 return Ok(k);
@@ -1328,14 +1392,16 @@ impl Files {
         Ok(match &f.kind {
             FKind::File(h) => self.fs.fstat(*h)?,
             FKind::Dir => self.fs.stat(&f.path, true)?,
+            // (it stays what it was, even when it is removed and something else gets its name)
+            FKind::Place(s, _) => self.fs.stat(&f.path, false).ok().filter(|n| n.ino == s.ino).unwrap_or(*s),
             FKind::Bytes(b) => Stat { mode: S_REG | 0o444, size: b.len() as u64, mtime: 0, ino: Rc::as_ptr(b) as *const u8 as u64 >> 3, nlink: 1 },
             // (both ends of a pipe have the same number)
             FKind::Chan(r, w) => Stat { mode: if r.is_some() && w.is_some() { 0o140777 } else { 0o010600 }, size: 0, mtime: 0, ino: r.as_ref().or(w.as_ref()).map_or(9, |q| Rc::as_ptr(q) as *const u8 as u64 >> 3), nlink: 1 },
             FKind::Made(m) => Stat { mode: S_REG | 0o600, size: m.size.get(), mtime: 0, ino: Rc::as_ptr(m) as *const u8 as u64 >> 3, nlink: 1 },
-            FKind::Net(_) | FKind::Unix(_) => Stat { mode: 0o140777, size: 0, mtime: 0, ino: 9, nlink: 1 },
+            FKind::Net(_) | FKind::Unix(_) | FKind::There(_, _, 0) => Stat { mode: 0o140777, size: 0, mtime: 0, ino: 9, nlink: 1 },
             FKind::Mem(m) if !m.dev => Stat { mode: S_REG | 0o777, nlink: 0, ..self.fs.fstat(m.h)? },
             // (what is neither a file nor a device is of no kind)
-            FKind::Event(_) | FKind::Epoll(_) | FKind::Timer(..) | FKind::Ear(_) => Stat { mode: 0o600, size: 0, mtime: 0, ino: 5, nlink: 1 },
+            FKind::Event(_) | FKind::Epoll(_) | FKind::Timer(..) | FKind::Ear(_) | FKind::There(..) => Stat { mode: 0o600, size: 0, mtime: 0, ino: 5, nlink: 1 },
             FKind::Pty(e) => Stat { mode: S_CHR | 0o666, size: 0, mtime: 0, ino: if e.master { 0x502 } else { 0x8800 + e.p.n as u64 }, nlink: 1 },
             // (what an app says goes nowhere on a phone, so it finds /dev/null there)
             _ => Stat { mode: S_CHR | 0o666, size: 0, mtime: 0, ino: device(&f.path).unwrap_or(0x103), nlink: 1 },
@@ -1480,6 +1546,30 @@ mod tests {
         f.close(d).unwrap();
         assert_eq!((open(&mut f), f.list("/data/local/tmp").map_or(0, |l| l.len())), (0, 0));
     }
+    /// Messages that stay whole: each comes for itself, what there is no room for is gone, and who has sent it is known
+    #[test]
+    fn messages() {
+        let mut f = Files::default();
+        let (x, y): (Queue, Queue) = Default::default();
+        let mut end = |i: &Queue, o: &Queue| f.add(OpenFile { kind: FKind::Chan(Some(i.clone()), Some(o.clone())), pos: 0, flags: 2, path: format!("{WHOLE}5") });
+        let (a, b) = (end(&x, &y), end(&y, &x));
+        drop((x, y));
+        let h = f.open("/f", 2 | O_CREAT, 0o600).unwrap();
+        let of = f.get(h).unwrap();
+        assert_eq!((f.write(a, b"satu", None), f.send(a, b"dua", vec![of]), f.write(a, b"", None)), (Ok(4), Ok(3), Ok(0)));
+        f.me = 77;
+        assert_eq!((f.write(a, b"tiga", None), f.write(a, b"empat", None)), (Ok(4), Ok(5)));
+        let mut t = [0; 9];
+        let mut next = |f: &mut Files, n: usize| f.recv(b, &mut t[..n]).unwrap().map(|g| { let k = g.fds.len(); for x in g.fds { f.end(x, true); } (String::from_utf8_lossy(&t[..g.n]).into_owned(), k, g.from, g.cut) });
+        assert_eq!(next(&mut f, 9), Some(("satu".into(), 0, Some(4321), false)));
+        assert_eq!(next(&mut f, 2), Some(("du".into(), 1, Some(4321), true)));
+        assert_eq!(next(&mut f, 4), Some(("tiga".into(), 0, Some(77), false)));
+        // the same for who just reads
+        assert_eq!((f.read(b, &mut [0; 2], None, &mut |_| {}), f.read(b, &mut [0; 2], None, &mut |_| {})), (Ok(Some(2)), Ok(None)));
+        assert!(f.gifts.is_empty());
+        f.close(a).unwrap();
+        assert_eq!(f.recv(b, &mut [0; 2]).unwrap().map(|g| (g.n, g.from)), Some((0, None)));
+    }
     /// Files that were sent with a message are closed when nobody takes them: because somebody just reads, or because the other side has gone.
     #[test]
     fn gifts_that_nobody_takes() {
@@ -1499,7 +1589,7 @@ mod tests {
                 0 => { assert_eq!(f.read(b, &mut t, None, &mut |_| {}), Ok(Some(4))); }
                 1 => f.close(b).unwrap(),
                 2 => { f.close(a).unwrap(); assert_eq!(open(&mut f), 1); f.close(b).unwrap(); }
-                3 => { let (n, l) = f.recv(b, &mut t).unwrap().unwrap(); assert_eq!((n, l.len()), (4, 2)); for x in l { f.end(x, true); } }
+                3 => { let g = f.recv(b, &mut t).unwrap().unwrap(); assert_eq!((g.n, g.fds.len(), g.from), (4, 2, Some(4321))); for x in g.fds { f.end(x, true); } }
                 // one that is on its way itself, with something on its way in it
                 4 => {
                     let (u, v): (Queue, Queue) = Default::default();

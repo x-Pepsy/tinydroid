@@ -96,6 +96,14 @@ Before you give a package to others, read the next section, [NOTICE](../NOTICE) 
 
 The image in that package is from 2020 and 2021. `mkimage.py` adds the root certificates that are trusted today, from the package `ca-certificates` of your system. `tools/mkimage.py --certs image` does only that, for an image that is there already. Images that were made with an older `mkimage.py` lack some pictures of old themes: `java.sh` adds them out of the `android.jar` of the SDK. If they lack `world66l.dat` as well, a device knows only English and Indonesian: `tools/mkimage.py --world image SYSROOT` adds it, and so does `setup.sh`, which fetches the package for that. The package scripts do not take an image without it.
 
+### The real shell
+
+The shell and the commands of a device are built into Tinydroid. An app that locks up what it starts with a filter for system calls (seccomp) cannot use those, and needs the programs of Android. They are not in an image by themselves:
+
+    tools/dev/shell.py image --ndk ~/Android/Sdk/ndk/27.1.12297006
+
+This fetches the sources of toybox and mksh for `android-11.0.0_r48`, compares them with the numbers that git has for them, builds both, and puts them into `image/system/bin`, 0.7 MB in all, and their licences into `NOTICE.txt`. They do without SELinux and libcrypto, so there is no `sha256sum`, for example. It works on Windows as well, for an image with a `links.txt`.
+
 ### Licences
 
 | Part | Licence |
@@ -104,6 +112,7 @@ The image in that package is from 2020 and 2021. `mkimage.py` adds the root cert
 | `core-oj`, the part of the core libraries that comes from OpenJDK | GNU GPL version 2 with the Classpath Exception |
 | ICU and its data | Unicode License |
 | bionic, linker, libc++, zlib | BSD, Apache 2.0 with LLVM exceptions, zlib and others |
+| toybox, mksh, if `shell.py` was there | 0BSD; MirOS licence and others |
 | Conscrypt, BoringSSL | Apache License 2.0; OpenSSL, SSLeay and ISC licences |
 | Roboto, Droid Sans Mono | Apache License 2.0 |
 | Noto Sans Symbols, Noto Serif | SIL Open Font License 1.1 |

@@ -24,7 +24,7 @@ const PART: usize = 16 << 10;
 struct Pipe { s: Mutex<Ring>, c: Condvar, held: AtomicU32 }
 /// `end`: nothing more comes, or nobody wants more; `gone`: whoever had the program has left it; `side`: pieces for one at a terminal, which go first
 struct Ring { at: usize, n: usize, end: bool, gone: bool, b: [u8; FULL], side: [u8; PART], m: usize }
-const _: () = assert!(tinydroid_core::adb::kin::PIECE + 9 <= PART);
+const _: () = assert!(tinydroid_core::adb::kin::PIECE + 10 <= PART);
 impl Ring {
     /// As much as there is room for
     fn put(&mut self, b: &[u8]) -> usize {
@@ -202,6 +202,7 @@ pub fn be(m: impl FnOnce(&[String]) -> Result<tinydroid_core::machine::Machine, 
     m.vm.ext.files.far.push(far(4, &q[0]));
     // what it has open beyond the first three, to write
     let mut more: Vec<(u8, Rc<RefCell<VecDeque<u8>>>)> = vec![];
+    let mut kin = tinydroid_core::adb::kin::Kin::child();
     for (i, s) in p.more.iter().enumerate() {
         let Some((n, k)) = s.split_once(' ').and_then(|(n, k)| Some((n.parse::<usize>().ok()?, k))) else { continue };
         let q: Rc<RefCell<VecDeque<u8>>> = Default::default();
@@ -213,6 +214,8 @@ pub fn be(m: impl FnOnce(&[String]) -> Result<tinydroid_core::machine::Machine, 
             ("w", _) => { more.push((i as u8, q.clone())); new(FKind::Chan(None, Some(q)), 1) }
             // both ways
             ("b", _) => { let w: Rc<RefCell<VecDeque<u8>>> = Default::default(); l.far.push(far(48 + i as u8, &q)); more.push((i as u8, w.clone())); new(FKind::Chan(Some(q), Some(w)), 2) }
+            // a connection whose messages stay whole, and a folder: number of the line, flags, path
+            _ if k.starts_with("m ") || k.starts_with("d ") => { let m = k.starts_with('m'); let mut w = k[2..].splitn(if m { 3 } else { 2 }, ' '); let id = if m { w.next().and_then(|x| x.parse().ok()).unwrap_or(0) } else { 0 }; let (flags, path) = (w.next().and_then(|x| x.parse().ok()).unwrap_or(0), w.next().unwrap_or("").into()); let kind = if m { let (r, w) = kin.lent(id, true, true); FKind::Chan(r, w) } else { FKind::Dir }; Some(Rc::new(RefCell::new(OpenFile { kind, pos: 0, flags, path }))) }
             _ => k.parse::<usize>().ok().and_then(|k| l.fds.get(k).cloned().flatten()),
         };
         if l.fds.len() <= n { l.fds.resize_with(n + 1, || None); }
@@ -230,7 +233,6 @@ pub fn be(m: impl FnOnce(&[String]) -> Result<tinydroid_core::machine::Machine, 
     // it sees what a program of that user sees
     if !p.who.is_empty() { let w = &m.vm.ext.files.watch; w.shell.set(true); if p.who == "shell" { m.vm.ext.app_uid = tinydroid_core::adb::SHELL as _; } else { *w.user.borrow_mut() = Some(p.who.clone()); } }
     // servers of the device are there for all of its processes. (Who takes any free port gets another one here than in the app)
-    let mut kin = tinydroid_core::adb::kin::Kin::default();
     m.vm.ext.files.port = (p.me[0] % 28_000) as u16;
     kin.hear(&mut m.vm.ext.files, p.open.as_bytes());
     tinydroid_core::a64::proc::program(&mut m.vm, &p)?;
@@ -244,6 +246,9 @@ pub fn be(m: impl FnOnce(&[String]) -> Result<tinydroid_core::machine::Machine, 
         let mut told = std::mem::take(&mut *TOLD.lock().unwrap());
         // (5: nobody reads what it says)
         told.retain(|(kind, b)| match kind { 4 => { b.iter().for_each(|s| child::heard(&mut m.vm, *s as u32)); false } 5 => { (out[0], moved) = (None, true); false } 7 => { kin.hear(&mut m.vm.ext.files, b); moved = true; false } _ => true });
+        // what others want from here, and what they know of whoever is here
+        let busy = tinydroid_core::a64::others::serve(&mut m.vm);
+        tinydroid_core::a64::others::report(&mut m.vm);
         // (this goes first: what it says next may be that it listens)
         while let Some(b) = kin.say(&mut m.vm.ext.files, false) { moved = true; let _ = say(7, &b); }
         let l = &mut m.vm.ext.files.far;
@@ -291,7 +296,7 @@ pub fn be(m: impl FnOnce(&[String]) -> Result<tinydroid_core::machine::Machine, 
         if let Some(c) = m.vm.proc().code.filter(|_| !left) { left = true; let _ = say(5, &c.to_le_bytes()); }
         if let Some(c) = child::over(&mut m.vm) { let f = m.vm.proc().fell; end(&mut m, f, c); }
         if child::shift(&mut m.vm) { continue; }
-        if d > 0 { sock::rest(d.min(child::next(&mut m.vm)).min(1_000_000_000)); }
+        if d > 0 { sock::rest(d.min(child::next(&mut m.vm)).min(if busy { 5_000_000 } else { 1_000_000_000 })); }
     }
 }
 
