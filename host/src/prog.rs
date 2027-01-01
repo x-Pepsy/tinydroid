@@ -108,7 +108,7 @@ pub fn start(p: &Program) -> Result<Box<dyn Prog>, i32> {
     let me = std::env::current_exe().map_err(|_| 2)?;
     sock::door();
     let mut b = vec![0; 4];
-    for l in [&vec![p.path.clone(), p.cwd.clone(), p.who.clone(), p.tty.clone(), p.me.map(|x| x.to_string()).join(" "), p.open.clone()], &p.more, &p.args, &p.env, &p.names, &p.libs, &LENT.lock().unwrap()] { text(&mut b, l); }
+    for l in [&vec![p.path.clone(), p.cwd.clone(), p.who.clone(), p.tty.clone(), p.me.map(|x| x.to_string()).join(" "), p.open.clone()], &p.more, &p.args, &p.env, &p.names, &p.libs, &p.jail, &LENT.lock().unwrap()] { text(&mut b, l); }
     let n = b.len() as u32 - 4;
     b[..4].copy_from_slice(&n.to_le_bytes());
     let (to, from) = (End::new()?, [End::new()?, End::new()?]);
@@ -160,7 +160,7 @@ fn told(r: &mut impl Read) -> Option<(Program, Vec<String>)> {
     let mut b = &b[..];
     let mut list = || -> Option<Vec<String>> { (0..number(&mut b)?).map(|_| { let n = number(&mut b)?; piece(&mut b, n).map(|v| String::from_utf8_lossy(&v).into_owned()) }).collect() };
     let mut first = list()?.into_iter();
-    Some((Program { path: first.next()?, cwd: first.next()?, who: first.next()?, tty: first.next()?, me: first.next()?.split(' ').map(|x| x.parse().ok()).collect::<Option<Vec<u64>>>()?.try_into().ok()?, open: first.next()?, more: list()?, args: list()?, env: list()?, names: list()?, libs: list()? }, list()?))
+    Some((Program { path: first.next()?, cwd: first.next()?, who: first.next()?, tty: first.next()?, me: first.next()?.split(' ').map(|x| x.parse().ok()).collect::<Option<Vec<u64>>>()?.try_into().ok()?, open: first.next()?, more: list()?, args: list()?, env: list()?, names: list()?, libs: list()?, jail: list()? }, list()?))
 }
 /// Be the program: does not come back.
 pub fn be(m: impl FnOnce(&[String]) -> Result<tinydroid_core::machine::Machine, String>) -> Result<(), String> {

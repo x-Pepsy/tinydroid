@@ -279,8 +279,9 @@ pub async fn run(sh: &mut Sh, a: Vec<String>, fd: Fds) -> i32 {
                 return Box::pin(run(sh, v, fd)).await;
             }
         }
-        return match b { Some(b) if !b.starts_with(b"\x7fELF") => { let mut s = sh.clone(); s.args = a; let r = s.eval(&String::from_utf8_lossy(&b), fd).await; s.over.unwrap_or(r) } Some(_) => { let env = sh.exported.iter().filter_map(|n| Some(format!("{n}={}", sh.vars.get(n)?))).collect(); cx.0.real.set(!sh.reads); exec::program(cx, p, sh.cwd.clone(), a, env, fd).await } None => { fd.e.write(cx, format!("/system/bin/sh: {full}: inaccessible or not found\n").as_bytes()).await; 127 } };
+        return match b { Some(b) if !b.starts_with(b"\x7fELF") && exec::barred(cx, &full) => 126, Some(b) if !b.starts_with(b"\x7fELF") => { let mut s = sh.clone(); s.args = a; let r = s.eval(&String::from_utf8_lossy(&b), fd).await; s.over.unwrap_or(r) } Some(_) => { let env = sh.exported.iter().filter_map(|n| Some(format!("{n}={}", sh.vars.get(n)?))).collect(); cx.0.real.set(!sh.reads); exec::program(cx, p, sh.cwd.clone(), a, env, fd).await } None => { fd.e.write(cx, format!("/system/bin/sh: {full}: inaccessible or not found\n").as_bytes()).await; 127 } };
     }
+    if exec::barred(cx, &full) { return 126; }
     match name.as_str() {
         // ---- the shell's own words ----
         ":" | "true" | "chcon" | "chown" | "chgrp" | "restorecon" | "sync" | "umask" => 0,

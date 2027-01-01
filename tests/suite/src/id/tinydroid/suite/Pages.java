@@ -30,7 +30,7 @@ public abstract class Pages extends Service {
     }
     static { System.loadLibrary("pages"); }
     /** What is there once in a process: how many services were made in it, and how often this was called, with the number of the process as a thread of the library sees it. */
-    static int made; static native int count(); static native int keys(boolean hold); static native int variable(int to); static native long room(); static native boolean there(long at); static native boolean paint(Surface s, int color); static native int kill(int pid, int sig);
+    static int made; static native int count(); static native int keys(boolean hold); static native int variable(int to); static native long room(); static native boolean there(long at); static native boolean paint(Surface s, int color); static native int kill(int pid, int sig); static native int child(boolean make);
     /** The same name, but not the same class over there */
     static class Word implements Parcelable {
         final String w; Word(String w) { this.w = w; }
@@ -58,6 +58,7 @@ public abstract class Pages extends Service {
                     case 7: android.os.Process.killProcess(android.os.Process.myPid()); return true;
                     case 8: new Thread(() -> { throw new IllegalStateException("falls"); }).start(); SystemClock.sleep(5000); return true;
                     case 9: System.exit(3); return true;
+                    case 15: out.writeInt(child(in.readInt() != 0)); return true;
                     case 10: out.writeInt(keys(true)); return true;
                     case 11: out.writeLong(room()); return true;
                     case 12: out.writeInt(variable(in.readInt())); return true;
@@ -117,6 +118,8 @@ public abstract class Pages extends Service {
                 // a window of the app into which the other process draws; one that was given back is none over there, either
                 ImageReader r = ImageReader.newInstance(8, 8, PixelFormat.RGBA_8888, 2); Surface w = r.getSurface(); Suite.eq(b.ask(13, w, 0xff336699).readInt(), 1);
                 try (Image i = r.acquireNextImage()) { Suite.eq(i.getPlanes()[0].getBuffer().order(ByteOrder.LITTLE_ENDIAN).getInt(0), 0xff336699); } Suite.eq(w.isValid(), true); r.close(); w.release(); Suite.eq(b.ask(13, w, 0).readInt(), 0);
+                // each process hears of the end of its own children, and of no others
+                Suite.eq(child(true), 1); for (Link l : new Link[] { a, b }) Suite.eq(l.ask(15, 1).readInt(), 1); Suite.eq(child(true), 2); for (Link l : new Link[] { a, b }) Suite.eq(l.ask(15, 0).readInt(), 1); Suite.eq(child(false), 2);
                 CountDownLatch dead = new CountDownLatch(1); IBinder old = a.b; old.linkToDeath(dead::countDown, 0);
                 long room = a.ask(11).readLong(); Suite.eq(there(room), true);
                 try { a.ask(7); Suite.eq(1, 2); } catch (DeadObjectException e) { }

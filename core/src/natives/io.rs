@@ -346,7 +346,9 @@ pub fn register(n: &mut Nats) {
     n.n("rename", |vm, a| { let p = path(vm, a.r(1))?; let q = path(vm, a.r(2))?; let t = vm.t().id; vm.ext.files.fs.patience(t); sys!(vm, "rename", vm.ext.files.fs.rename(&p, &q)); Ok(0) });
     n.n("readlink", |vm, a| { let p = path(vm, a.r(1))?; let s = sys!(vm, "readlink", match crate::a64::proc::proc_link(vm, &p) { Some(s) => Ok(s), None => vm.ext.files.fs.readlink(&p) }); Ok(vm.str_new(&s) as u64) });
     n.n("realpath", |vm, a| { let p = path(vm, a.r(1))?; sys!(vm, "realpath", crate::a64::proc::stat_path(vm, &p, true)); let s = vm.ext.files.real(&p); Ok(vm.str_new(&s) as u64) });
-    for s in ["chown", "lchown", "fchown", "setsockoptLinger", "setsockoptByte", "setsockoptGroupReq", "setsockoptIpMreqn", "madvise", "msync", "mlock", "munlock", "tcdrain", "prctl"] { n.n(s, |_, _| Ok(0)); }
+    for s in ["chown", "lchown", "fchown", "setsockoptLinger", "setsockoptByte", "setsockoptGroupReq", "setsockoptIpMreqn", "madvise", "msync", "mlock", "munlock", "tcdrain"] { n.n(s, |_, _| Ok(0)); }
+    // (15 and 16, the name of a thread, Java has another way for)
+    n.n("prctl", |vm, a| { let o = [a.i(1) as u32 as u64, a.j(2) as u64, a.j(4) as u64, a.j(6) as u64, a.j(8) as u64, 0]; let r = if matches!(o[0], 15 | 16) { 0 } else { crate::a64::proc::option(vm, &o) }; sys!(vm, "prctl", if r < 0 { Err(-r as i32) } else { Ok(()) }); Ok(r as u64) });
     n.n("ftruncate", |vm, a| { let fd = fd_int(vm, a.r(1)); sys!(vm, "ftruncate", vm.ext.files.truncate(fd, a.j(2) as u64)); Ok(0) });
     n.n("posix_fallocate", |vm, a| { let fd = fd_int(vm, a.r(1)); sys!(vm, "posix_fallocate", vm.ext.files.reserve(fd, a.j(2) as i64, a.j(4) as i64)); Ok(0) });
     for s in ["fsync", "fdatasync"] { n.n(s, |vm, a| { let fd = fd_int(vm, a.r(1)); match crate::fw::proxy::native(vm, |vm, new| crate::fw::proxy::sync(vm, fd, new))? { Ok(_) => Ok(0), Err(e) => errno(vm, "fsync", e) } }); }

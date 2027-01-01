@@ -4,6 +4,7 @@
 //! native code are threads of the virtual machine's scheduler, so a futex, a
 //! Java monitor and a looper all wait in the same place.
 use super::cpu::*;
+use super::seccomp::Gate;
 use super::elfw;
 use super::hle;
 use crate::realm::Asked;
@@ -69,7 +70,7 @@ pub struct Proc {
     pub allocs: u64,
     pub bridge: HashMap<u32, u64>,
     /// the thread that makes others, see `born`
-    maker: u32,
+    pub maker: u32,
     pub maps: Vec<Map>,
     pub stack: (u64, u64), // of the main thread
     pub cwd: String, /* what is less important than this the app does not want in the log; 0: nobody has said */ pub least: i32,
@@ -298,6 +299,8 @@ pub fn program(vm: &mut Vm, p: &crate::vm::Program) -> Result<(), String> {
     let ret = vm.proc().ret;
     let (cpu, entry) = image(vm, &p.path, &p.args, &p.env, Some(ret))?;
     let tid = vm.main_tid;
+    // (a program that nobody can hold back does not run)
+    vm.thread(tid).jail = super::seccomp::Jail::read(&p.jail).ok_or("its filters for system calls are not what they were")?;
     let mut c = Box::new(Ctx::new(cpu, tid));
     c.started = true;
     c.sigmask = p.me[2];
@@ -554,6 +557,8 @@ fn go(vm: &mut Vm, budget: u32, nudged: bool) -> NRes {
                 #[cfg(feature = "trace")]
                 { let n = nr.min(511) as usize; if p.svcs.is_empty() { p.svcs.resize(512, 0); } p.svcs[n] += 1; }
                 let a = [c.cpu.x[0], c.cpu.x[1], c.cpu.x[2], c.cpu.x[3], c.cpu.x[4], c.cpu.x[5]];
+                // (one that waits comes by here again each time, and the answer is the same)
+                if !vm.t().jail.open() { match super::seccomp::gate(vm, c, nr, &a) { Gate::Go => {} Gate::Is(v) => { c.pend = Pend::None; c.cpu.w(0, v); continue; } Gate::On => continue, Gate::End(sig, alone) => { super::seccomp::end(vm, c, sig, alone)?; continue; } } }
                 // the kernel believes nothing: an address where nothing is gives an error and no signal. Whoever looks for the way
                 // through the stack of a thread that fell asks for many of them
                 let from = if told.on { ticks() } else { 0 };
@@ -722,7 +727,7 @@ fn trail(c: &Ctx) -> Vec<u64> {
     v
 }
 /// The same for somebody who has nothing but the app: the upper places that lie in a library, without that of C, which most faults come by
-fn upper(vm: &mut Vm, c: &Ctx) -> String {
+pub(super) fn upper(vm: &mut Vm, c: &Ctx) -> String {
     let mut l: Vec<String> = super::trap::catch(|| trail(c).into_iter().map(|a| locate(vm, a)).collect()).unwrap_or_default();
     l.retain(|p| p.split_once('+').is_some_and(|(n, _)| n.ends_with(".so") && n != "libc.so"));
     l.dedup();
@@ -913,6 +918,7 @@ pub(super) fn new_native(vm: &mut Vm) -> u32 {
     let m = vm.method(c, "nativeThread", "()V");
     let t = vm.thread(k);
     t.realm = vm.realm();
+    if !vm.cur.is_null() { t.jail = vm.t().jail.clone(); }
     crate::interp::push_call(vm, t, m, &[], 0);
     k
 }
@@ -935,6 +941,26 @@ fn clone_thread(vm: &mut Vm, c: &mut Ctx, a: &[u64; 6]) -> NRes {
     if let Some(c) = vm.proc().ctx.insert(id, n) { super::jni::env_back(vm, &c); }
     vm.called(id);
     Ok(id as u64)
+}
+/// prctl, but for the name of a thread. What is not there says so: an app that hears that something was done relies on it
+pub fn option(vm: &mut Vm, a: &[u64; 6]) -> i64 {
+    if let Some(r) = super::seccomp::prctl(vm, a) { return r; }
+    match a[0] as u32 {
+        // it may be dumped
+        3 => 1,
+        // (nobody has asked to hear of the end of its parent, or to get the children of its children)
+        2 | 37 => super::trap::catch(|| w32(a[1], 0)).map_or(-14, |_| 0),
+        // as exact as timers are on Linux, in ns
+        30 => 50_000,
+        // rights that an app does not have, and what only they allow
+        24 | 35 => -1, 47 => if matches!(a[1], 1 | 4) { 0 } else { -1 },
+        // What makes no difference here: a signal at the end of the parent, whether it may be dumped, keeps its rights, which of them there are, timers, what happens to broken memory, who gets
+        // orphans, large pages, what holds back guesses of the processor, and the names of memory and of whoever may look into it
+        1 | 4 | 7 | 8 | 23 | 29 | 33 | 34 | 36 | 41 | 42 | 52 | 0x5356_4d41 | 0x5961_6d61 => 0,
+        // marks in the top byte of an address: all of it counts here
+        55 | 56 => -22,
+        n => { vm.log(4, "native", &format!("prctl({n}, {:x}, {:x}): there is no such thing here", a[1], a[2])); -22 }
+    }
 }
 fn stat_out(p: u64, s: &Stat, uid: u32) {
     let b = sl(p, 128);
@@ -1088,7 +1114,7 @@ fn proc_file(vm: &mut Vm, p: &str) -> Option<Vec<u8>> {
             }
             s.into_bytes()
         }
-        "/proc/self/status" => format!("Name:\t{comm}\nState:\tR (running)\nTgid:\t{me}\nPid:\t{me}\nPPid:\t{of}\nTracerPid:\t0\nUid:\t10085\t10085\t10085\t10085\nGid:\t10085\t10085\t10085\t10085\nFDSize:\t256\nVmPeak:\t{0} kB\nVmSize:\t{0} kB\nVmHWM:\t{1} kB\nVmRSS:\t{1} kB\nThreads:\t{2}\n", rss * 4, rss, vm.threads.iter().flatten().count()).into_bytes(),
+        "/proc/self/status" => format!("Name:\t{comm}\nState:\tR (running)\nTgid:\t{me}\nPid:\t{me}\nPPid:\t{of}\nTracerPid:\t0\nUid:\t10085\t10085\t10085\t10085\nGid:\t10085\t10085\t10085\t10085\nFDSize:\t256\nVmPeak:\t{0} kB\nVmSize:\t{0} kB\nVmHWM:\t{1} kB\nVmRSS:\t{1} kB\nThreads:\t{2}\nNoNewPrivs:\t{3}\nSeccomp:\t{4}\n", rss * 4, rss, vm.threads.iter().flatten().count(), vm.t().jail.calm() as u8, vm.t().jail.mode()).into_bytes(),
         "/proc/self/cmdline" => { let l = &vm.proc().line; if l.is_empty() { format!("{}\0", vm.realms.all.get(vm.realm() as usize).map_or(&vm.ext.fw.pkg, |r| &r.name)).into_bytes() } else { l.iter().map(|a| format!("{a}\0")).collect::<String>().into_bytes() } }
         "/proc/self/comm" => format!("{comm}\n").into_bytes(),
         "/proc/self/stat" => { let t = vm.host.now() / 10_000_000; format!("{me} ({comm}) R {of} {group} {group} {} -1 1077952832 100 0 0 0 {t} {t} 0 0 10 -10 {} 0 100 1000000 1000 18446744073709551615 0 0 {} 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n", if vm.proc().exe.is_empty() || vm.ext.files.terminals().is_empty() { 0 } else { 136 << 8 }, vm.threads.iter().flatten().count(), vm.proc().stack.1.saturating_sub(64)).into_bytes() }
@@ -1266,7 +1292,7 @@ fn deadline(vm: &Vm, c: &Ctx, ms: i64) -> u64 { if let Pend::Until(t) = c.pend {
 /// A struct timespec in ns; one that is too long is for ever
 pub fn span(p: u64) -> u64 { r64(p).saturating_mul(1_000_000_000).saturating_add(r64(p + 8)) }
 
-fn syscall(vm: &mut Vm, c: &mut Ctx, nr: u64, mut a: [u64; 6]) -> NRes {
+pub(super) fn syscall(vm: &mut Vm, c: &mut Ctx, nr: u64, mut a: [u64; 6]) -> NRes {
     let uid = vm.ext.uid();
     if vm.trace & T_SVC != 0 && nr == 222 && a[1] >= 1 << 19 && a[2] != 0 { let r = report(vm, c, &Stop::Svc); let j = vm.stack(); vm.log(3, "mmap", &format!("{} KiB {r}{j}", a[1] >> 10)); }
     macro_rules! ok { ($v:expr) => { return Ok($v as i64 as u64) } }
@@ -1549,7 +1575,7 @@ fn syscall(vm: &mut Vm, c: &mut Ctx, nr: u64, mut a: [u64; 6]) -> NRes {
         163 => { rlimit(a[0], a[1]); 0 } 261 => { if a[3] != 0 { rlimit(a[1], a[3]); } 0 }
         165 => { sl(a[1], 144).fill(0); 0 }
         153 => { sl(a[0], 32).fill(0); (vm.host.now() / 10_000_000) as i64 }
-        167 => match a[0] { 15 => { let n = unsafe { cstr(a[1]) }; vm.t().name = n.clone(); c.name = n; 0 } 16 => { let n = c.name.clone(); let b = sl(a[1], 16); b.fill(0); let k = n.len().min(15); b[..k].copy_from_slice(&n.as_bytes()[..k]); 0 } 3 => 1, 21 => 0, /* marks in the top byte of an address: all of it counts here */ 55 | 56 => -22, _ => 0 },
+        167 => match a[0] { 15 => { let n = unsafe { cstr(a[1]) }; vm.t().name = n.clone(); c.name = n; 0 } 16 => { let n = c.name.clone(); let b = sl(a[1], 16); b.fill(0); let k = n.len().min(15); b[..k].copy_from_slice(&n.as_bytes()[..k]); 0 } _ => option(vm, &a) },
         179 => { sl(a[0], 112).fill(0); w64(a[0], vm.host.now() / 1_000_000_000); let t = vm.ext.fw.ram_mb as u64 * (1 << 20); w64(a[0] + 32, t); w64(a[0] + 40, t / 2); unsafe { *((a[0] + 80) as usize as *mut u16) = 100; } w32(a[0] + 104, 1); 0 }
         214 => 0,
         278 => { vm.host.random(sl(a[0], a[1])); a[1] as i64 }
@@ -1640,7 +1666,7 @@ fn syscall(vm: &mut Vm, c: &mut Ctx, nr: u64, mut a: [u64; 6]) -> NRes {
         super::signal::FALL..=1064 => { let sig = (nr - super::signal::FALL) as i32; if super::child::lone(vm) || super::child::others(vm) { return super::child::exit(vm, c, Some(-sig)); } vm.proc().fell = sig; return Err(Trap::Exit(128 + sig)); }
         221 if !vm.proc().exe.is_empty() => return super::child::turn(vm, c, &a),
         260 => return super::child::wait4(vm, c, &a), 95 => return super::child::waitid(vm, c, &a), 37 => -1, 291 => ENOSYS, 281 | 221 => -13,
-        45 => { let p = path_at(vm, -100, a[0]); match soon!(open_path(vm, &p, 1, 0)) { Ok(f) => { let r = syscall(vm, c, 46, [f as u64, a[1], 0, 0, 0, 0]); let _ = close(vm, f); return r; } Err(x) => -(x as i64) } } 157 => 4321, 241 => ENOSYS, 277 => -22, 434..=450 => ENOSYS,
+        45 => { let p = path_at(vm, -100, a[0]); match soon!(open_path(vm, &p, 1, 0)) { Ok(f) => { let r = syscall(vm, c, 46, [f as u64, a[1], 0, 0, 0, 0]); let _ = close(vm, f); return r; } Err(x) => -(x as i64) } } 157 => 4321, 241 => ENOSYS, 277 => super::seccomp::seccomp(vm, a[0] as u32, a[1], a[2]), 434..=450 => ENOSYS,
         _ => { vm.log(5, "native", &format!("syscall {nr} is not implemented")); ENOSYS }
     };
     Ok(r as u64)

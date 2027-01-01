@@ -6,6 +6,7 @@ use super::sh::{Fds, Io, Sh};
 use super::*;
 use crate::natives::io::wake_io;
 use crate::vfs::{FKind, Fd, OpenFile, EAGAIN};
+use crate::a64::seccomp::Jail;
 use crate::pty::Pty;
 use crate::vm::{Nats, NRes, Trap, Vm, Wait, A};
 
@@ -29,7 +30,7 @@ pub async fn put(cx: &Cx, e: &End, b: &[u8]) -> bool {
 pub async fn take(cx: &Cx, e: &End, n: usize) -> Vec<u8> { let q = &e.0; cx.until(|| if !q.borrow().is_empty() || Rc::strong_count(q) == 1 { Some(()) } else { cx.vm().ext.files.dry(q); None }).await; let mut q = q.borrow_mut(); let k = n.min(q.len()); q.drain(..k).collect() }
 
 /// `code`: how it ended, less than 0 is the signal that did it. `native`: a child of native code, which waits for it itself. `tty`: the terminal in front of it.
-pub struct Proc { pid: u32, /* whose child it is, if its program is its own child at times (a64/child.rs) */ of: u32, cx: Cx, job: Option<Job>, code: Rc<Cell<Option<i32>>>, native: bool, tty: Option<Rc<Pty>> }
+pub struct Proc { pid: u32, /* whose child it is, if its program is its own child at times (a64/child.rs) */ of: u32, /* and in which realm that is: it hears of the end */ realm: u16, cx: Cx, job: Option<Job>, code: Rc<Cell<Option<i32>>>, native: bool, tty: Option<Rc<Pty>> }
 const HUP: i32 = 1;
 const INT: i32 = 2;
 const TERM: i32 = 15;
@@ -54,12 +55,20 @@ pub fn refused(name: &str, a: &[String]) -> Option<(i32, String)> {
         _ => None,
     }
 }
+/// May whoever wants this run what we have built in, or a script, which is read by the shell that is built in? That makes no system calls, so no filter would hold it back: it is not for
+/// somebody who relies on one.
+pub fn barred(cx: &Cx, prog: &str) -> bool {
+    let no = !cx.0.jail.borrow().open();
+    if no { cx.vm().log(5, "seccomp", &format!("{prog} is built in, and a filter for system calls could not hold it back: it does not start")); }
+    no
+}
 /// Can this be started? An error number if not.
 fn there(cx: &Cx, prog: &str, cwd: &str) -> Result<(), i32> {
     let n = prog.rsplit('/').next().unwrap_or("");
     let known = !hidden(n) && cmds::file(cx, n);
-    if !prog.contains('/') { return if known { Ok(()) } else { Err(2) }; }
-    if known && ["/system/bin/", "/vendor/bin/", "/bin/"].iter().any(|d| prog.strip_prefix(d) == Some(n)) { return Ok(()); }
+    let ours = || if barred(cx, prog) { Err(13) } else { Ok(()) };
+    if !prog.contains('/') { return if known { ours() } else { Err(2) }; }
+    if known && ["/system/bin/", "/vendor/bin/", "/bin/"].iter().any(|d| prog.strip_prefix(d) == Some(n)) { return ours(); }
     let p = crate::vfs::norm(&if prog.starts_with('/') { prog.into() } else { format!("{cwd}/{prog}") });
     cmds::stat(cx, &p, true)?;
     // scripts are read by the shell, programs get a process of their own
@@ -68,7 +77,7 @@ fn there(cx: &Cx, prog: &str, cwd: &str) -> Result<(), i32> {
     let mut b = [0u8; 20];
     let r = f.read(fd, &mut b, Some(0), &mut |_| {});
     let _ = f.close(fd);
-    match r { Ok(Some(n)) if n > 1 && &b[..2] == b"#!" => Ok(()), Ok(Some(20)) if &b[..5] == b"\x7fELF\x02" && b[18] == 183 => Ok(()), Ok(Some(_)) if &b[..4] == b"\x7fELF" => Err(8), _ => Err(13) }
+    match r { Ok(Some(n)) if n > 1 && &b[..2] == b"#!" => ours(), Ok(Some(20)) if &b[..5] == b"\x7fELF\x02" && b[18] == 183 => Ok(()), Ok(Some(_)) if &b[..4] == b"\x7fELF" => Err(8), _ => Err(13) }
 }
 /// A file or a pipe that somebody else has open, too. Where writing goes on is the same for both, and a pipe has one reader or writer then, not two: its other side sees
 /// the end although a shell keeps for itself what it hands to a program. It is closed when the last one lets it go.
@@ -118,16 +127,17 @@ fn add(vm: &mut Vm, p: Proc) { vm.ext.adb.get_or_insert_with(Default::default).j
 
 // ---- children of native code (a64/child.rs) ----
 /// Can this be started from there? An error number if not
-pub fn able(vm: &mut Vm, prog: &str, dir: &str) -> Result<(), i32> { let cx = Conn::new().cx; let p = if prog.contains('/') { prog.to_string() } else { format!("./{prog}") }; *cx.0.own.borrow_mut() = Some(VecDeque::new()); Probe { vm }.with(&cx, |cx| there(cx, &p, dir)) }
+pub fn able(vm: &mut Vm, prog: &str, dir: &str) -> Result<(), i32> { let cx = Conn::new().cx; let p = if prog.contains('/') { prog.to_string() } else { format!("./{prog}") }; *cx.0.own.borrow_mut() = Some(VecDeque::new()); *cx.0.jail.borrow_mut() = vm.t().jail.clone(); Probe { vm }.with(&cx, |cx| there(cx, &p, dir)) }
 /// One that has ended without becoming a program
-pub fn over(vm: &mut Vm, pid: u32, of: u32, code: i32) { add(vm, Proc { pid, of, cx: Conn::new().cx, job: None, code: Rc::new(Cell::new(Some(code))), native: true, tty: None }); let me = vm.t().id; bell(vm, me, of); }
+pub fn over(vm: &mut Vm, pid: u32, of: u32, code: i32) { let realm = vm.realm(); add(vm, Proc { pid, of, realm, cx: Conn::new().cx, job: None, code: Rc::new(Cell::new(Some(code))), native: true, tty: None }); let me = vm.t().id; bell(vm, me, of, realm); }
 /// What a program finds open: the first three, and others with their numbers
-pub struct Has { pub f: [Option<Fd>; 3], pub more: Vec<(i32, Fd)>, /* signals that it does not hear, and those that are held back */ pub deaf: u64, pub held: u64 }
-pub fn launch(vm: &mut Vm, who: crate::a64::child::Who, argv: Vec<String>, env: Vec<String>, dir: String, Has { f, more, deaf, held }: Has) -> Result<(), i32> {
+pub struct Has { pub f: [Option<Fd>; 3], pub more: Vec<(i32, Fd)>, /* signals that it does not hear, and those that are held back */ pub deaf: u64, pub held: u64, /* what it has given up (a64/seccomp.rs) */ pub jail: Jail }
+pub fn launch(vm: &mut Vm, who: crate::a64::child::Who, argv: Vec<String>, env: Vec<String>, dir: String, Has { f, more, deaf, held, jail }: Has) -> Result<(), i32> {
     let cx = Conn::new().cx;
     cx.0.next.set(who.pid << 12);
     cx.0.pid.set((who.pid, who.of));
     cx.0.mask.set((held, deaf));
+    *cx.0.jail.borrow_mut() = jail;
     cx.0.loose.set(true);
     *cx.0.own.borrow_mut() = Some(VecDeque::new());
     let tty = f.iter().flatten().chain(more.iter().map(|x| &x.1)).find_map(|f| f.borrow().tty().filter(|e| !e.master).map(|e| e.p.clone()));
@@ -157,7 +167,8 @@ pub fn launch(vm: &mut Vm, who: crate::a64::child::Who, argv: Vec<String>, env: 
         k.set(Some(sh.over.unwrap_or(r) & 255));
     });
     // (0: nobody waits for it)
-    add(vm, Proc { pid: who.pid, of: if who.of == 1 { 0 } else { who.of }, cx, job: Some(job), code, native: true, tty });
+    let realm = vm.realm();
+    add(vm, Proc { pid: who.pid, of: if who.of == 1 { 0 } else { who.of }, realm, cx, job: Some(job), code, native: true, tty });
     Ok(())
 }
 /// Does one of them still run?
@@ -201,18 +212,19 @@ pub fn kill(vm: &mut Vm, who: i32, sig: i32) -> Option<i64> {
         // to stop and go on, a change of the window, and what nobody hears
         if matches!(sig, 0 | 17..=23 | 28) || p.job.is_none() { continue; }
         p.code.set(Some(-sig));
-        hit.push((p.job.take(), p.native, p.of));
+        hit.push((p.job.take(), p.native, p.of, p.realm));
     }
-    for (j, native, of) in hit { drop(j); settle(vm); wake_io(vm); if native { let me = vm.t().id; bell(vm, me, of); } }
+    for (j, native, of, realm) in hit { drop(j); settle(vm); wake_io(vm); if native { let me = vm.t().id; bell(vm, me, of, realm); } }
     any.then_some(0)
 }
-/// SIGCHLD for `of`, if it listens for that. `me`: the thread that has ended somebody, or 0
-fn bell(vm: &mut Vm, me: u32, of: u32) {
+/// SIGCHLD for `of` in this realm, if it listens for that. `me`: the thread that has ended somebody, or 0
+fn bell(vm: &mut Vm, me: u32, of: u32, realm: u16) {
     const CHLD: u32 = 17;
     if crate::a64::child::tell(vm, of, CHLD) || of != crate::a64::child::me(vm) { return; }
-    let k = crate::a64::signal::key(vm, CHLD);
-    if vm.cur.is_null() || !vm.proc().sigs.get(&k).is_some_and(|h| h[0] > 1) { return; }
-    let to = crate::a64::signal::any(vm, vm.main_tid, CHLD);
+    // (whoever had the last turn may belong to another one)
+    let Some(main) = vm.main_of(realm) else { return };
+    if vm.cur.is_null() || !vm.proc().sigs.get(&crate::a64::signal::at(realm, CHLD)).is_some_and(|h| h[0] > 1) { return; }
+    let to = crate::a64::signal::any(vm, main, CHLD);
     crate::a64::signal::send(vm, me, to, CHLD);
 }
 
@@ -232,6 +244,9 @@ fn start(vm: &mut Vm, a: A) -> NRes {
     cx.0.shell.set(vm.ext.fw.callers.iter().any(|c| c.0 == me && c.1 == SHELL as i32));
     // only what looks at the virtual machine alone is used until the job runs
     let say = |e: i32| crate::natives::lang::err("Ljava/io/IOException;", format!("error={e}, {}", strerror(e)));
+    // (Java starts a process without a system call, and a filter may forbid that: clone, then execve)
+    if let Some(e) = [(220, [17, 0, 0, 0, 0, 0]), (221, [0; 6])].into_iter().find_map(|(n, a)| crate::a64::seccomp::denied(vm, n, a)) { return say(e); }
+    *cx.0.jail.borrow_mut() = vm.t().jail.clone();
     let mut probe = Probe { vm };
     if let Err(e) = probe.with(&cx, |cx| { if !dir.is_empty() && !cmds::dir(cx, &dir) { return Err(2); } there(cx, &prog, &dir) }) { return say(e); }
     let vm = probe.vm;
@@ -272,7 +287,8 @@ fn start(vm: &mut Vm, a: A) -> NRes {
         k.set(Some(sh.over.unwrap_or(r) & 255));
     });
     if vm.trace & crate::vm::T_NATIVE != 0 { vm.log(3, "exec", &format!("{pid}: {prog}")); }
-    vm.ext.adb.as_mut().unwrap().jobs.push(Proc { pid, of: 4321, cx, job: Some(job), code, native: false, tty: None });
+    let realm = vm.realm();
+    vm.ext.adb.as_mut().unwrap().jobs.push(Proc { pid, of: 4321, realm, cx, job: Some(job), code, native: false, tty: None });
     Ok(pid as u64)
 }
 /// A program that has the terminal, for as long as it does: it hears of Ctrl-C itself
@@ -284,7 +300,7 @@ pub async fn program(cx: &Cx, path: String, cwd: String, args: Vec<String>, env:
     let code: Rc<Cell<Option<i32>>> = Default::default();
     let mut job: Job = Box::pin(serve(cx.clone(), path, cwd, args, env, fd, code.clone()));
     let more = std::future::poll_fn(|w| match job.as_mut().poll(w) { std::task::Poll::Ready(_) => std::task::Poll::Ready(false), _ if code.get().is_some() => std::task::Poll::Ready(true), _ => std::task::Poll::Pending }).await;
-    if more { add(cx.vm(), Proc { pid: 0, of: 0, cx: cx.clone(), job: Some(job), code: Default::default(), native: true, tty: None }); }
+    if more { add(cx.vm(), Proc { pid: 0, of: 0, realm: 0, cx: cx.clone(), job: Some(job), code: Default::default(), native: true, tty: None }); }
     code.get().unwrap_or(128 + 13)
 }
 /// What it reads and writes is handed on until nobody of it is left. `code`: how it has ended itself
@@ -310,7 +326,7 @@ async fn serve(cx: Cx, path: String, cwd: String, args: Vec<String>, env: Vec<St
     // the servers that the device has are there for it, too, and the other way round
     let mut kin = super::kin::Kin::default();
     let open = kin.say(&mut cx.vm().ext.files, false).map_or(String::new(), |b| String::from_utf8_lossy(&b).into_owned());
-    let p = crate::vm::Program { me: [pid as u64, of as u64, held, deaf], path, cwd, who, tty, more: far, args, env, names, libs, open };
+    let p = crate::vm::Program { me: [pid as u64, of as u64, held, deaf], path, cwd, who, tty, more: far, args, env, names, libs, open, jail: cx.0.jail.borrow().text() };
     let r = match cx.vm().host.launch(&p) { Ok(r) => r, Err(e) => { fd.e.write(cx, format!("/system/bin/sh: {}: {}\n", p.path, strerror(e)).as_bytes()).await; code.set(Some(126)); return; } };
     let r = RefCell::new(r);
     // (and a piece that it had no room for)
@@ -417,7 +433,7 @@ pub fn tick(m: &mut Machine) -> u64 {
             // somebody has closed the window, or pressed Ctrl-C (our shell looks for that itself, and a program that has the terminal gets a signal)
             if t.inp.shut.get() { p.code.set(Some(-HUP)); p.job = None; }
             else if hit.iter().any(|x| Rc::ptr_eq(x, t)) && !t.shell.get() && front(t, p.cx.0.group.get()) { if p.cx.0.busy.get() > 0 { p.cx.0.sig.set(INT as u8); } else { p.code.set(Some(-INT)); p.job = None; } }
-            if p.job.is_none() { if p.native { rang.push(p.of); } wake_io(&mut m.vm); }
+            if p.job.is_none() { if p.native { rang.push((p.of, p.realm)); } wake_io(&mut m.vm); }
         }
         m.vm.ext.files.watch.shell.set(!p.cx.app());
         for _ in 0..16 {
@@ -435,7 +451,7 @@ pub fn tick(m: &mut Machine) -> u64 {
                 let c = p.code.get().unwrap_or(-TERM);
                 p.code.set(Some(if c > 128 && c < 193 && p.cx.0.sent.get() >> (c - 129) & 1 != 0 { 128 - c } else { c }));
                 wake_io(&mut m.vm);
-                if p.native { rang.push(p.of); }
+                if p.native { rang.push((p.of, p.realm)); }
                 next = 0;
                 break;
             }
@@ -448,7 +464,7 @@ pub fn tick(m: &mut Machine) -> u64 {
     jobs.retain(|p| p.of != 0 || p.job.is_some());
     if let Some(s) = &mut m.vm.ext.adb { jobs.append(&mut s.jobs); s.jobs = jobs; }
     own(m);
-    for of in rang { bell(&mut m.vm, 0, of); }
+    for (of, realm) in rang { bell(&mut m.vm, 0, of, realm); }
     next
 }
 pub fn register(n: &mut Nats) {

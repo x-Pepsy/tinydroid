@@ -4,6 +4,7 @@ import dalvik.annotation.optimization.CriticalNative;
 
 /** Native code, if this suite was built with some. */
 class Native {
+    static native int filters(String program); static native int giveUp(int nr, int error); static native int mode();
     static native int signal(); static native int fontlist(); static native int write(); static native int network();
     static native void here();
     static native int world();
@@ -181,6 +182,26 @@ class Native {
             // a program that does not read: whoever writes to it has to wait, and what he has does not pile up
             Process q = new ProcessBuilder(prog, "sleep").start(); long[] n = { 0 }; Thread w = new Thread(() -> { byte[] b = new byte[16384]; try { java.io.OutputStream o = q.getOutputStream(); while (n[0] < 64 << 20) { o.write(b); o.flush(); n[0] += b.length; } } catch (java.io.IOException e) { } }); w.start();
             Suite.eq(q.getInputStream().read(), (int) 'x'); long was = -1; for (int i = 0; i < 100 && was != n[0]; i++) { was = n[0]; Thread.sleep(200); } q.destroy(); w.join(5000); Suite.eq(w.isAlive(), false); Suite.eq(was < 4 << 20 ? "" : was + " bytes", "");
+        });
+        s.test("filters for system calls: a program", () -> {
+            String prog = s.getApplicationInfo().nativeLibraryDir + "/libfilter.so"; Suite.eq(new ProcessBuilder(prog, "aturan").directory(s.getFilesDir()).start().waitFor(), 42);
+            for (String w : new String[] { "mati", "isyarat" }) { Process p = new ProcessBuilder(prog, w).start(); Suite.eq(p.getInputStream().read(), (int) 'x'); Suite.eq(w + p.waitFor(), w + 159); }
+            Process p = new ProcessBuilder(prog, "ketat").start(); p.getOutputStream().write('y'); p.getOutputStream().flush(); Suite.eq(p.getInputStream().read(), (int) 'y'); Suite.eq(p.waitFor(), 137);
+        });
+        s.test("filters for system calls: an app", () -> {
+            System.loadLibrary("filtered"); String prog = s.getApplicationInfo().nativeLibraryDir + "/libfilter.so"; Suite.eq(filters(prog), 0);
+            // a thread of Java, what it starts, and nobody else
+            java.util.List<Object> l = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+            Thread t = new Thread(() -> {
+                try {
+                    try { android.system.Os.prctl(9999, 0, 0, 0, 0); } catch (android.system.ErrnoException e) { l.add(e.errno); }
+                    l.add(mode()); l.add(giveUp(173, 1234)); l.add(android.system.Os.prctl(38, 1, 0, 0, 0)); l.add(android.system.Os.prctl(39, 0, 0, 0, 0)); l.add(giveUp(173, 1234)); l.add(mode());
+                    Thread u = new Thread(() -> l.add(mode())); u.start(); u.join(); l.add(new ProcessBuilder(prog, "sisa").start().waitFor());
+                    try { new ProcessBuilder("sh", "-c", "exit 3").start(); } catch (java.io.IOException e) { l.add(e.getMessage().contains("error=13")); }
+                    giveUp(221, 7); try { new ProcessBuilder(prog, "sisa").start(); } catch (java.io.IOException e) { l.add(e.getMessage().contains("error=7")); }
+                } catch (Throwable e) { l.add(e); }
+            });
+            t.start(); t.join(); Suite.eq(l.toString(), "[22, 0, -1, 0, 1, 0, 21, 21, 9, true, true]"); Suite.eq(mode(), 0); Suite.eq(Runtime.getRuntime().exec(new String[] { "sh", "-c", "exit 3" }).waitFor(), 3);
         });
         s.test("servers that are programs, and programs that talk to servers", () -> {
             String prog = s.getApplicationInfo().nativeLibraryDir + "/libprogram.so"; java.io.File here = s.getFilesDir(); int port; try (java.net.ServerSocket l = new java.net.ServerSocket(0)) { port = l.getLocalPort(); }

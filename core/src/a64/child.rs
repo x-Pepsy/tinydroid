@@ -3,6 +3,7 @@
 //! stack are what they were, and it goes on as the parent. The program is a job like any other that an app starts (adb/exec.rs). A child that wants more than that is
 //! taken back, and fork has failed: that is what it always did before a program came of it. A program that has a process of its own may do more, see `split`.
 use super::cpu::Stop;
+use super::seccomp::{Gate, Jail};
 use super::proc::*;
 use crate::adb::exec;
 use crate::vfs::Fd;
@@ -48,7 +49,7 @@ fn open(vm: &mut Vm) -> exec::Has {
     let (ends, app) = (vm.proc().ends.clone(), vm.proc().exe.is_empty());
     let more = (3..if app { 3 } else { vm.ext.files.fds.len() as i32 }).filter(|i| !ends.contains(i)).filter_map(|i| Some((i, vm.ext.files.get(i).ok()?))).collect();
     let held = vm.ctx().map_or(0, |c| c.sigmask);
-    exec::Has { f: [0, 1, 2].map(|i| vm.ext.files.get(i).ok()), more, deaf: super::signal::deaf(vm), held }
+    exec::Has { f: [0, 1, 2].map(|i| vm.ext.files.get(i).ok()), more, deaf: super::signal::deaf(vm), held, jail: vm.t().jail.clone() }
 }
 
 pub enum End { Program(Vec<String>, Vec<String>, String, exec::Has), Over(i32) }
@@ -84,6 +85,7 @@ pub fn fork(vm: &mut Vm, c: &mut Ctx, a: &[u64; 6]) -> NRes {
     }
     let (cpu, mask, late, alt) = (c.cpu.clone(), c.sigmask, c.sigpend, c.altstack);
     let (cwd, sigs, ends, fds) = (vm.proc().cwd.clone(), vm.proc().sigs.clone(), vm.proc().ends.clone(), vm.ext.files.fds.clone());
+    let jail = vm.t().jail.clone();
     let pid = exec::number(vm);
     let word = if a[0] & 0x100_0000 != 0 && a[4] != 0 { let w = r32(a[4]); w32(a[4], pid); Some(w) } else { None };
     if a[1] != 0 { c.cpu.sp = a[1]; }
@@ -94,6 +96,7 @@ pub fn fork(vm: &mut Vm, c: &mut Ctx, a: &[u64; 6]) -> NRes {
     for f in std::mem::replace(&mut vm.ext.files.fds, fds).into_iter().flatten() { vm.ext.files.end(f, false); }
     vm.ext.files.stirred = true;
     (vm.proc().cwd, vm.proc().sigs, vm.proc().ends) = (cwd, sigs, ends);
+    vm.t().jail = jail;
     (c.cpu, c.sigmask, c.sigpend, c.altstack, c.pend) = (cpu, mask, late, alt, Pend::None);
     if let Some(w) = word { w32(a[4], w); }
     for (at, was) in vars { let now = copy(at, was.len() as u64); for (i, (a, b)) in was.chunks(8).zip(now.chunks(8)).enumerate() { if a != b { back(at + i as u64 * 8, a); } } }
@@ -121,7 +124,20 @@ fn child(vm: &mut Vm, c: &mut Ctx, pid: u32, over: &mut Option<i32>) -> Option<E
             Stop::Budget => {}
             Stop::Svc => {
                 let a = [c.cpu.x[0], c.cpu.x[1], c.cpu.x[2], c.cpu.x[3], c.cpu.x[4], c.cpu.x[5]];
-                let v = match c.cpu.x[8] {
+                let nr = c.cpu.x[8];
+                // what it has given up itself, or its parent before, holds for it
+                if !vm.t().jail.open() {
+                    match super::seccomp::gate(vm, c, nr, &a) {
+                        Gate::Go => {}
+                        Gate::Is(v) => { c.cpu.w(0, v); continue; }
+                        Gate::On => continue,
+                        Gate::End(sig, _) => return Some(End::Over(-(sig as i32))),
+                    }
+                }
+                let v = match nr {
+                    139 => super::signal::finish(c),
+                    277 => kernel(vm, c, nr, a).ok()?,
+                    167 if matches!(a[0], 21 | 22 | 38 | 39) => kernel(vm, c, nr, a).ok()?,
                     93 | 94 => return Some(End::Over(a[0] as i32 & 255)),
                     96 | 172 | 178 | 157 => pid as u64,
                     // it ends itself, as abort does
@@ -185,7 +201,7 @@ pub struct Task {
     more: Vec<(u32, Box<Ctx>, (Wait, u64))>,
     /// When it goes on by itself, how much had happened when it began to wait (or NOW), and whether what happens to files is no news for it
     wake: u64, seen: u64, waits: bool,
-    cwd: String, sigs: HashMap<u32, [u64; 4]>, fds: Vec<Option<Fd>>, ends: BTreeSet<i32>, areas: Areas,
+    cwd: String, sigs: HashMap<u32, [u64; 4]>, fds: Vec<Option<Fd>>, ends: BTreeSet<i32>, areas: Areas, jail: Jail,
     /// Its memory: from where to where, with which rights, and the pages that have something in them
     live: Vec<(u64, u64, i32)>, at: Vec<u64>, was: Vec<u8>,
 }
@@ -310,7 +326,7 @@ fn keep(vm: &mut Vm, c: &Ctx) -> Option<Box<Task>> {
     for (i, ..) in &more { let t = vm.thread(*i); (t.held, t.wait, t.wake_at) = (true, Wait::Never, u64::MAX); }
     let (seen, fds) = (vm.ext.files.news, vm.ext.files.fds.clone());
     let (wake, waits) = (more.iter().fold(wait.1, |w, x| w.min(x.2.1)), deaf(c) && more.iter().all(|x| deaf(&x.1)));
-    Some(Box::new(Task { who: p.who, cpu: c.cpu.clone(), pend: c.pend, held: c.held.clone(), mask: c.sigmask, old: c.oldmask, late: c.sigpend, alt: c.altstack, wait, more, wake, seen, waits, cwd: p.cwd.clone(), sigs: p.sigs.clone(), fds, ends: p.ends.clone(), areas: p.areas.clone(), live, at, was }))
+    Some(Box::new(Task { who: p.who, cpu: c.cpu.clone(), pend: c.pend, held: c.held.clone(), mask: c.sigmask, old: c.oldmask, late: c.sigpend, alt: c.altstack, wait, more, wake, seen, waits, cwd: p.cwd.clone(), sigs: p.sigs.clone(), fds, ends: p.ends.clone(), areas: p.areas.clone(), jail: vm.thread(main).jail.clone(), live, at, was }))
 }
 /// This one is here again. What the one before had mapped
 fn resume(vm: &mut Vm, c: &mut Ctx, q: Task) -> Areas {
@@ -340,6 +356,7 @@ fn resume(vm: &mut Vm, c: &mut Ctx, q: Task) -> Areas {
     for (f, t) in new { super::jit::invalidate(f, t - f); }
     (p.who, p.cwd, p.sigs, p.ends) = (Who { since: vm.host.now(), ..q.who }, q.cwd, q.sigs, q.ends);
     (c.cpu, c.pend, c.held, c.sigmask, c.oldmask, c.sigpend, c.altstack) = (q.cpu, q.pend, q.held, q.mask, q.old, q.late, q.alt);
+    vm.thread(vm.main_tid).jail = q.jail;
     // whoever waits for a word in memory goes on with that, and everybody else asks once more for what he wants
     let mut wakes = |i: u32, c: &Ctx, was: (Wait, u64)| { let (t, hit) = (vm.thread(i), c.sigpend & !c.sigmask != 0); t.held = false; t.signaled |= hit; (t.wait, t.wake_at) = if c.pend == Pend::Futex(false) && !hit { was } else { (Wait::None, u64::MAX) }; };
     wakes(c.tid, c, q.wait);
@@ -424,7 +441,7 @@ fn single(vm: &mut Vm, c: &mut Ctx) -> Result<bool, Trap> {
         (m.cpu, m.pend, m.held, m.sigmask, m.oldmask) = (c.cpu.clone(), Pend::None, vec![], c.sigmask, None);
         m.cpu.pc -= 4;
         let t = vm.thread(main);
-        (t.wait, t.wake_at) = (Wait::None, u64::MAX);
+        (t.wait, t.wake_at, t.jail) = (Wait::None, u64::MAX, vm.t().jail.clone());
     }
     (c.cpu.pc, c.cpu.x[0], c.sigmask) = (p.ret, 0, !0);
     Ok(false)

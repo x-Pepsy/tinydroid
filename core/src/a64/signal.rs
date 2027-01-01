@@ -15,7 +15,10 @@ const SIZE: u64 = 128 + 464 + 4096;
 const REGS: u64 = 128 + 176;
 
 /// Where the table has what is to be done about `sig`: a process that a service has for itself (realm.rs) has set up its own
-pub fn key(vm: &Vm, sig: u32) -> u32 { if vm.cur.is_null() { sig } else { sig | (vm.t().realm as u32) << 8 } }
+pub fn key(vm: &Vm, sig: u32) -> u32 { at(vm.realm(), sig) }
+pub fn at(realm: u16, sig: u32) -> u32 { sig | (realm as u32) << 8 }
+/// The realm of thread `t`
+fn home(vm: &Vm, t: u32) -> u16 { vm.threads.get(t as usize).and_then(|x| x.as_ref()).map_or(0, |x| x.realm) }
 fn handler(vm: &mut Vm, sig: u32) -> Option<[u64; 4]> { let k = key(vm, sig); vm.proc().sigs.get(&k).copied().filter(|h| h[0] > 1) }
 /// The last error that a handler of the app has looked at, how often in a row nothing had changed when it came back, since when,
 /// and how far the thread had got then
@@ -82,7 +85,9 @@ pub fn forget(vm: &mut Vm, sig: u32) { for c in vm.proc().ctx.values_mut() { c.s
 /// A signal for thread `t` from thread `me`, which runs, or from nobody (0). False if nobody handles it.
 pub fn send(vm: &mut Vm, me: u32, t: u32, sig: u32) -> bool {
     let bit = 1u64 << (sig - 1);
-    let hears = handler(vm, sig).is_some() || fatal(vm, sig);
+    // (what counts is who gets it, not who has the turn)
+    let k = at(home(vm, t), sig);
+    let hears = vm.proc().sigs.get(&k).is_some_and(|h| h[0] > 1) || fatal(vm, sig);
     let Some(c) = vm.proc().ctx.get_mut(&t) else { return false };
     if c.deputy != 0 && t != me { let d = c.deputy; return send(vm, me, d, sig); }
     let waited = within(c, 137) && r64(c.cpu.x[0]) & bit != 0;
@@ -104,6 +109,7 @@ pub fn send(vm: &mut Vm, me: u32, t: u32, sig: u32) -> bool {
         let mut d = Box::new(Ctx::new(cpu, tid));
         (d.sigmask, d.altstack, d.sigpend, d.of, d.env) = (mask, alt, bit, t, super::jni::env(vm, c));
         let id = new_native(vm);
+        (vm.thread(id).jail, vm.thread(id).realm) = (vm.thread(t).jail.clone(), vm.thread(t).realm);
         vm.proc().ctx.insert(id, d);
         vm.proc().ctx.get_mut(&t).unwrap().deputy = id;
         vm.thread(t).held = true;
@@ -114,16 +120,21 @@ pub fn send(vm: &mut Vm, me: u32, t: u32, sig: u32) -> bool {
 pub fn relieve(vm: &mut Vm, t: u32, id: u32) {
     let left = vm.proc().ctx.get(&id).map_or(0, |d| d.sigpend);
     if let Some(c) = vm.proc().ctx.get_mut(&t) { if c.deputy == id { c.deputy = 0; c.sigpend |= left; } }
-    if let Some(Some(x)) = vm.threads.get_mut(t as usize) { x.held = false; }
+    // (and what it has given up that one has given up)
+    let jail = vm.threads.get(id as usize).and_then(|d| d.as_ref()).map(|d| d.jail.clone());
+    if let Some(Some(x)) = vm.threads.get_mut(t as usize) { x.held = false; if let Some(j) = jail { x.jail = j; } }
 }
-/// The thread that gets a signal for the whole process: one that waits for it, else this one or another that lets it through.
+/// The thread that gets a signal for the whole process that `me` is in: one that waits for it, else this one or another that lets it through.
 pub fn any(vm: &mut Vm, me: u32, sig: u32) -> u32 {
     let bit = 1u64 << (sig - 1);
-    let main = vm.main_tid;
+    let realm = home(vm, me);
+    let main = vm.main_of(realm).unwrap_or(me);
+    let ids: Vec<u32> = vm.proc().ctx.keys().copied().collect();
+    let here: Vec<u32> = ids.into_iter().filter(|t| home(vm, *t) == realm).collect();
     let ctx = &vm.proc().ctx;
-    if let Some((t, _)) = ctx.iter().find(|(_, c)| within(c, 137) && r64(c.cpu.x[0]) & bit != 0) { return *t; }
+    if let Some(t) = here.iter().find(|t| ctx.get(t).is_some_and(|c| within(c, 137) && r64(c.cpu.x[0]) & bit != 0)) { return *t; }
     let free = |t: &u32| ctx.get(t).map_or(false, |c| c.sigmask & bit == 0);
-    if free(&me) { me } else if free(&main) { main } else { ctx.keys().copied().find(|t| free(t)).unwrap_or(me) }
+    if free(&me) { me } else if free(&main) { main } else { here.into_iter().find(|t| free(t)).unwrap_or(me) }
 }
 /// sigsuspend: wait with another mask until a handler has run
 pub fn suspend(vm: &mut Vm, c: &mut Ctx, mask: u64) -> NRes {
@@ -182,6 +193,19 @@ fn push(vm: &mut Vm, c: &mut Ctx, sig: u32, h: [u64; 4], code: i32, addr: u64) -
     x.x[0] = sig as u64; x.x[1] = sp; x.x[2] = u;
     x.pc = h[0];
     if vm.trace & T_SVC != 0 { let w = locate(vm, h[0]); vm.log(3, "signal", &format!("{sig} -> {w}")); }
+    true
+}
+/// A filter wants SIGSYS instead of system call `nr`: the handler finds the registers as they were and may put an answer there. False: there is no handler, or it is held back
+pub fn forbidden(vm: &mut Vm, c: &mut Ctx, nr: u64, data: u32) -> bool {
+    use super::seccomp::{ARCH, SYS};
+    if c.sigmask >> (SYS - 1) & 1 != 0 { return false; }
+    let Some(h) = handler(vm, SYS) else { return false };
+    let at = c.cpu.pc;
+    c.pend = Pend::None;
+    if !push(vm, c, SYS, h, 1, at) { return false; }
+    let i = c.cpu.x[1];
+    w32(i + 4, data); w32(i + 24, nr as u32); w32(i + 28, ARCH);
+    w64(i + REGS, 0);
     true
 }
 /// The handler is done: go on with what is in its frame.

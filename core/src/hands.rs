@@ -493,7 +493,7 @@ fn turn(vm: &mut Vm, t: &'static mut Thread, k: u8, until: u64) {
         p.count += used as u64;
         match s {
             Stop::Budget => { let now = vm.host.now(); if now - start > TURN || now >= until || k == FIRST && CALL.load(Relaxed) { break; } }
-            Stop::Svc if simple(c.cpu.x[8]) => {
+            Stop::Svc if simple(c.cpu.x[8]) && crate::a64::seccomp::free(vm, c, &[c.cpu.x[0], c.cpu.x[1], c.cpu.x[2], c.cpu.x[3], c.cpu.x[4], c.cpu.x[5]]) => {
                 let nr = c.cpu.x[8];
                 let a = [c.cpu.x[0], c.cpu.x[1], c.cpu.x[2], c.cpu.x[3], c.cpu.x[4], c.cpu.x[5]];
                 let from = if told.on { ticks() } else { 0 };

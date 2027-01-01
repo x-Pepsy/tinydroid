@@ -37,6 +37,8 @@ impl Realms {
 impl Vm {
     /// The one that the current thread is in
     pub fn realm(&self) -> u16 { if self.cur.is_null() { 0 } else { self.t().realm } }
+    /// The main thread of this one, as long as it is not over
+    pub fn main_of(&self, realm: u16) -> Option<u32> { if realm == 0 { Some(self.main_tid) } else { self.realms.all.get(realm as usize).filter(|r| !r.over).map(|r| r.pid) } }
     /// The number of the process that the current thread sees
     pub fn pid(&self) -> u32 { self.realms.all.get(self.t().realm as usize).map_or(APP, |r| r.pid) }
     /// Somebody of another one goes on.

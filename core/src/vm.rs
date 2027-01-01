@@ -207,6 +207,8 @@ pub struct Thread {
     pub out: bool, pub on: u8,
     /// what it takes for its process (realm.rs)
     pub realm: u16,
+    /// which system calls its native code may make (a64/seccomp.rs): what it starts inherits that
+    pub jail: crate::a64::seccomp::Jail,
 }
 /// The scheduler looks at every thread each time, so they lie together and not wherever there was room.
 pub struct Slot(std::ptr::NonNull<Thread>);
@@ -409,7 +411,7 @@ pub trait Host {
 
 /// A program to start: its file, its folder, arguments, environment, places in the files that have another name (two each: name, place), and archives with the folders in
 /// which their libraries are seen (two each)
-pub struct Program { /* its number, whose child it is, signals that are held back, and those that it does not hear */ pub me: [u64; 4], pub path: String, pub cwd: String, /* in whose name: nothing for the app itself, "shell", or an app (`run-as`) */ pub who: String, /* the terminal in front of it (Pty::describe), if there is one: then what it says comes in pieces, see `Prog::get` */ pub tty: String, /* what it has open beyond the first three: "number t" for the terminal, r to read, w to write, b for both, or another number that means the same */ pub more: Vec<String>, pub args: Vec<String>, pub env: Vec<String>, pub names: Vec<String>, pub libs: Vec<String>, /* the first piece of `adb::kin`: whoever connects at once finds the servers that are there */ pub open: String }
+pub struct Program { /* its number, whose child it is, signals that are held back, and those that it does not hear */ pub me: [u64; 4], pub path: String, pub cwd: String, /* in whose name: nothing for the app itself, "shell", or an app (`run-as`) */ pub who: String, /* the terminal in front of it (Pty::describe), if there is one: then what it says comes in pieces, see `Prog::get` */ pub tty: String, /* what it has open beyond the first three: "number t" for the terminal, r to read, w to write, b for both, or another number that means the same */ pub more: Vec<String>, pub args: Vec<String>, pub env: Vec<String>, pub names: Vec<String>, pub libs: Vec<String>, /* the first piece of `adb::kin`: whoever connects at once finds the servers that are there */ pub open: String, /* its filters for system calls (`Jail::text`) */ pub jail: Vec<String> }
 /// One that runs, until it is dropped
 pub trait Prog {
     /// For its input: how much was taken, None if it reads no more
@@ -1015,7 +1017,7 @@ impl Vm {
         unsafe { t.write(Thread {
             dying: false, id, peer: 0, stack: alloc_words(STACK0), cap: STACK0, fp: 0, sp: HDR, ret: 0, ret_ref: false, exc: 0,
             held: false, wait: Wait::None, wake_at: u64::MAX, wseq: 0, signaled: false, queued: false, parked: 0, nstate: 0, saved: 0, interrupted: false, permit: false,
-            dead: false, nice: 0, vrt: 0, far: 0, slept: true, name: name.to_string(), insns: 0, ns: 0, result: None, host: false, fresh: true, out: false, on: 0, realm: 0,
+            dead: false, nice: 0, vrt: 0, far: 0, slept: true, name: name.to_string(), insns: 0, ns: 0, result: None, host: false, fresh: true, out: false, on: 0, realm: 0, jail: Default::default(),
         }) }
         let t = Slot(t);
         *t.w(F_FLAGS) = FK_BASE;

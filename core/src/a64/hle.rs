@@ -372,6 +372,8 @@ fn named_hosts(vm: &mut Vm, c: &mut Ctx, o: usize) -> NRes {
     else if flags & 4 != 0 { return Ok(8); } // only a number would have done
     else if h == "localhost" { if fam == INET6 { vec![std::net::Ipv6Addr::LOCALHOST.octets().to_vec()] } else { vec![vec![127, 0, 0, 1]] } }
     else if fam == INET6 { return Ok(7); } // EAI_NODATA
+    // (Android asks a daemon, through a socket: a filter that forbids those forbids this. EAI_SYSTEM)
+    else if super::seccomp::denied(vm, 198, [1, 0x80001, 0, 0, 0, 0]).is_some() { return Ok(11); }
     else { match crate::natives::io::resolve(vm, &h) { Ok(v) => v, Err(11) => return Err(crate::natives::io::look_again(vm, u64::MAX)), Err(_) => vec![] } };
     // who does not say what kind of socket he wants gets an entry for each
     let kinds: Vec<(u32, u32)> = match (ty, proto) { (0, 0) => vec![(1, 6), (2, 17)], (0, 17) => vec![(2, 17)], (0, p) => vec![(1, p)], (1, 0) => vec![(1, 6)], (2, 0) => vec![(2, 17)], k => vec![k] };
@@ -433,7 +435,7 @@ fn libc(r: &mut dyn Table) {
     r.f("android_set_abort_message", |vm, c| { let s = unsafe { cstr(x!(c, 0)) }; vm.log(6, "native", &format!("abort message: {s}")); Ok(0) });
     r.f("android_get_device_api_level", |_, _| Ok(30));
     r.f("android_fdsan_exchange_owner_tag", |_, _| Ok(0));
-    r.f("android_fdsan_close_with_tag", |vm, c| { let _ = super::proc::close(vm, x!(c, 0) as i32); Ok(0) });
+    r.f("android_fdsan_close_with_tag", |vm, c| { let fd = x!(c, 0); if super::seccomp::denied(vm, 57, [fd, 0, 0, 0, 0, 0]).is_some() { return Ok(-1i64 as u64); } let _ = super::proc::close(vm, fd as i32); Ok(0) });
     r.f("getentropy", |vm, c| { vm.host.random(unsafe { std::slice::from_raw_parts_mut(x!(c, 0) as usize as *mut u8, x!(c, 1) as usize) }); Ok(0) });
     r.f("arc4random", |vm, _| { let mut b = [0; 4]; vm.host.random(&mut b); Ok(u32::from_le_bytes(b) as u64) });
     // 2048 is the shadow call stack looking for a hiding place, see mmap

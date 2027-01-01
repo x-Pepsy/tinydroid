@@ -20,6 +20,7 @@ pub mod own;
 pub mod parts;
 pub mod pict;
 pub mod proc;
+pub mod seccomp;
 pub mod signal;
 pub mod simd;
 pub mod sound;

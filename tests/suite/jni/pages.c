@@ -56,3 +56,18 @@ unsigned char Java_id_tinydroid_suite_Pages_paint(void *env, void *cls, void *su
 }
 int kill(int, int);
 int Java_id_tinydroid_suite_Pages_kill(void *env, void *cls, int pid, int sig) { return kill(pid, sig); }
+/* A child that ends after a while, when somebody else has had a turn. How often this process has heard of the end of one, whoever's it was */
+struct action { int flags; void (*fn)(int); u64 mask; void (*restorer)(void); };
+int fork(void) __attribute__((returns_twice)); int execve(const char *, char *const *, char *const *); int waitpid(int, int *, int); void _exit(int); int usleep(unsigned); int sigaction(int, const struct action *, struct action *);
+static volatile int rang;
+static void bell(int s) { rang++; }
+int Java_id_tinydroid_suite_Pages_child(void *env, void *cls, unsigned char make) {
+	struct action a = { 0x10000000, make ? bell : 0 }; int s, was = rang;
+	if (sigaction(17, &a, 0)) return -1;
+	if (!make) return rang;
+	int pid = fork();
+	if (!pid) { char *v[] = { "sleep", "0.3", 0 }; execve("/system/bin/sleep", v, environ); _exit(1); }
+	if (pid < 0 || waitpid(pid, &s, 0) != pid || s) return -2;
+	for (int i = 0; i < 1000 && rang == was; i++) usleep(1000);
+	return rang;
+}
